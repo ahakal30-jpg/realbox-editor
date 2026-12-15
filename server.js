@@ -195,11 +195,11 @@ app.post('/api/skin/patch', async (req, res) => {
 
   try {
     const accessToken = await getValidAccessToken(mallId);
-    const endpoint = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${encodeURIComponent(
+    const baseEndpoint = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${encodeURIComponent(
       skinNo
-    )}/pages?path=${encodeURIComponent(filePath)}`;
+    )}/pages`;
 
-    const getRes = await fetch(endpoint, {
+    const getRes = await fetch(`${baseEndpoint}?path=${encodeURIComponent(filePath)}`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -226,7 +226,7 @@ app.post('/api/skin/patch', async (req, res) => {
 
     const nextSource = replaceBetweenMarkers(currentSource, snippetHtml);
 
-    const putRes = await fetch(endpoint, {
+    const putRes = await fetch(baseEndpoint, {
       method: 'PUT',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -234,7 +234,7 @@ app.post('/api/skin/patch', async (req, res) => {
         'X-Cafe24-Api-Version': CAFE24_API_VERSION,
       },
       body: JSON.stringify({
-        shop_no: 1,
+        shop_no: Number(shopNo) || 1,
         request: {
           path: filePath,
           source: nextSource,

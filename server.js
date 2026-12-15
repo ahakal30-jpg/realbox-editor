@@ -77,7 +77,7 @@ async function getValidAccessToken(mallId) {
   const store = loadTokens();
   const current = store[mallId];
   if (!current) {
-    throw new Error(`저장된 토큰이 없습니다 (${mallId}). 먼저 앱 테스트 실행/인증을 진행하세요.`);
+    throw new Error(`저장된 토큰이 없습니다 (${mallId}). Cafe24 앱에서 테스트 실행을 먼저 진행하세요.`);
   }
 
   const expiresAtMs = current.expires_at ? Date.parse(current.expires_at) : 0;
@@ -257,84 +257,288 @@ app.get('/', (req, res) => {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>리일박스 카페24 스킨 에디터</title>
+  <title>리일박스 에디터</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 820px; margin: 32px auto; padding: 0 16px; color: #18181b; }
-    .card { border: 1px solid #e4e4e7; border-radius: 10px; padding: 18px; margin-bottom: 16px; }
-    label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
-    input, textarea { width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #d4d4d8; border-radius: 8px; font-size: 14px; }
-    textarea { min-height: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    button { margin-top: 14px; padding: 10px 16px; border: 0; border-radius: 8px; background: #4f46e5; color: #fff; font-weight: 600; cursor: pointer; }
-    button.secondary { background: #3f3f46; margin-left: 8px; }
-    pre { background: #f4f4f5; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; }
-    .ok { color: #15803d; font-weight: 600; }
-    .warn { color: #b45309; font-weight: 600; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #0f172a; }
+    .topbar {
+      height: 54px;
+      background: #111827;
+      color: #f9fafb;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      border-bottom: 1px solid #1f2937;
+      gap: 12px;
+    }
+    .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 10px; }
+    .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; font-weight: 600; }
+    .badge-ok { background: #064e3b; color: #6ee7b7; }
+    .badge-warn { background: #451a03; color: #fcd34d; }
+    .top-actions { display: flex; align-items: center; gap: 8px; }
+    button { border: 0; border-radius: 7px; padding: 8px 13px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-ghost { background: #1f2937; color: #e5e7eb; }
+    .btn-ghost:hover { background: #374151; }
+
+    .split {
+      display: grid;
+      grid-template-columns: 420px 1fr;
+      height: calc(100% - 54px);
+    }
+    .left-pane {
+      background: #ffffff;
+      border-right: 1px solid #e2e8f0;
+      overflow-y: auto;
+      padding: 16px;
+    }
+    .right-pane {
+      background: #f1f5f9;
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .section { margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid #f1f5f9; }
+    .section:last-child { border-bottom: 0; margin-bottom: 0; }
+    .section-title { font-size: 12px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 10px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin: 8px 0 4px; }
+    input, select, textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font-size: 13px;
+      background: #fff;
+      color: #0f172a;
+    }
+    textarea.code {
+      min-height: 150px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .preset-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
+    .preset-btn { background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; font-size: 12px; padding: 7px 6px; }
+    .preset-btn.active { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+
+    .preview-card {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .preview-bar {
+      background: #e2e8f0;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      display: flex;
+      justify-content: space-between;
+    }
+    .preview-stage { padding: 24px; background: #ffffff; min-height: 220px; }
+    .log-box {
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      max-height: 180px;
+      overflow: auto;
+      margin: 0;
+    }
+    @media (max-width: 900px) {
+      .split { grid-template-columns: 1fr; height: auto; }
+      .left-pane { border-right: 0; border-bottom: 1px solid #e2e8f0; }
+    }
   </style>
 </head>
 <body>
-  <h1>리일박스 카페24 스킨 에디터</h1>
-  <div class="card">
-    <div><strong>OAuth 토큰 상태:</strong> ${
-      tokenInfo
-        ? `<span class="ok">연결됨 (${selectedMall})</span> · 만료: ${tokenInfo.expires_at || '확인됨'}`
-        : `<span class="warn">토큰 없음</span> · Cafe24 개발자센터에서 앱 테스트 실행을 먼저 진행하세요.`
-    }</div>
-    <div style="margin-top:8px;font-size:13px;color:#52525b;">Redirect URI: <code>${REDIRECT_URI}</code></div>
+  <div class="topbar">
+    <div class="brand">
+      <span>리일박스 에디터</span>
+      <span class="badge ${tokenInfo ? 'badge-ok' : 'badge-warn'}">${
+        tokenInfo ? `토큰 연결됨 (${selectedMall})` : '토큰 미연결'
+      }</span>
+    </div>
+    <div class="top-actions">
+      <button type="button" class="btn-ghost" id="refreshBtn">토큰 갱신</button>
+      <button type="button" class="btn-primary" id="applyBtn">스킨에 반영</button>
+    </div>
   </div>
 
-  <form id="patchForm" class="card">
-    <label for="mall_id">쇼핑몰 ID (mall_id)</label>
-    <input id="mall_id" name="mall_id" value="${selectedMall}" placeholder="예: myshopid" required />
+  <div class="split">
+    <div class="left-pane">
+      <div class="section">
+        <div class="section-title">스킨 대상 설정</div>
+        <div class="grid-2">
+          <div>
+            <label for="mall_id">쇼핑몰 ID</label>
+            <input id="mall_id" value="${selectedMall}" placeholder="ecudemo414557" />
+          </div>
+          <div>
+            <label for="skin_no">스킨 번호</label>
+            <input id="skin_no" value="1" />
+          </div>
+        </div>
+        <label for="file_path">스킨 파일 경로</label>
+        <input id="file_path" value="/layout/basic/main.html" />
+      </div>
 
-    <label for="skin_no">스킨 번호 (skin_no)</label>
-    <input id="skin_no" name="skin_no" value="1" required />
+      <div class="section">
+        <div class="section-title">블록 프리셋 및 속성</div>
+        <div class="preset-row">
+          <button type="button" class="preset-btn active" data-preset="banner">배너</button>
+          <button type="button" class="preset-btn" data-preset="card">카드</button>
+          <button type="button" class="preset-btn" data-preset="notice">공지</button>
+        </div>
+        <label for="title_text">제목</label>
+        <input id="title_text" value="리일박스 시즌 프로모션" />
+        <label for="desc_text">설명</label>
+        <input id="desc_text" value="선택한 스킨 영역에 바로 반영되는 리일박스 블록입니다." />
+        <div class="grid-2">
+          <div>
+            <label for="bg_color">배경색</label>
+            <input id="bg_color" type="color" value="#111827" style="height:36px;padding:3px;" />
+          </div>
+          <div>
+            <label for="text_color">글자색</label>
+            <input id="text_color" type="color" value="#ffffff" style="height:36px;padding:3px;" />
+          </div>
+        </div>
+      </div>
 
-    <label for="file_path">수정할 스킨 파일 경로 (file_path)</label>
-    <input id="file_path" name="file_path" value="/layout/basic/main.html" required />
+      <div class="section">
+        <div class="section-title">삽입 HTML (${START_MARKER} ~ ${END_MARKER})</div>
+        <textarea id="snippet_html" class="code"></textarea>
+      </div>
+    </div>
 
-    <label for="snippet_html">삽입/교체할 HTML 조각 (마커 ${START_MARKER} ~ ${END_MARKER} 사이만 덮어쓰기)</label>
-    <textarea id="snippet_html" name="snippet_html"><div class="realbox-banner">리일박스 영역</div></textarea>
+    <div class="right-pane">
+      <div class="preview-card">
+        <div class="preview-bar">
+          <span>실시간 미리보기</span>
+          <span id="targetLabel">스킨 #1 · /layout/basic/main.html</span>
+        </div>
+        <div class="preview-stage" id="previewStage"></div>
+      </div>
 
-    <button type="submit">부분 덮어쓰기 반영</button>
-    <button type="button" class="secondary" id="refreshBtn">토큰 수동 갱신</button>
-  </form>
-
-  <div class="card">
-    <strong>실행 결과</strong>
-    <pre id="resultBox">대기 중...</pre>
+      <div class="preview-card">
+        <div class="preview-bar"><span>반영 로그</span></div>
+        <pre class="log-box" id="logBox">대기 중...</pre>
+      </div>
+    </div>
   </div>
 
   <script>
-    const resultBox = document.getElementById('resultBox');
-    document.getElementById('patchForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      resultBox.textContent = '요청 중...';
-      const payload = {
-        mall_id: document.getElementById('mall_id').value,
-        skin_no: document.getElementById('skin_no').value,
-        file_path: document.getElementById('file_path').value,
-        snippet_html: document.getElementById('snippet_html').value,
-      };
-      const res = await fetch('/api/skin/patch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+    const params = new URLSearchParams(window.location.search);
+    const mallEl = document.getElementById('mall_id');
+    const skinEl = document.getElementById('skin_no');
+    const pathEl = document.getElementById('file_path');
+    const titleEl = document.getElementById('title_text');
+    const descEl = document.getElementById('desc_text');
+    const bgEl = document.getElementById('bg_color');
+    const fgEl = document.getElementById('text_color');
+    const codeEl = document.getElementById('snippet_html');
+    const previewEl = document.getElementById('previewStage');
+    const targetLabelEl = document.getElementById('targetLabel');
+    const logBoxEl = document.getElementById('logBox');
+
+    if (params.get('mall_id') && !mallEl.value) {
+      mallEl.value = params.get('mall_id');
+    }
+
+    let currentPreset = 'banner';
+
+    function buildHtml() {
+      const t = titleEl.value.replace(/</g, '&lt;');
+      const d = descEl.value.replace(/</g, '&lt;');
+      const bg = bgEl.value;
+      const fg = fgEl.value;
+
+      if (currentPreset === 'card') {
+        return '<div style="border:1px solid #e5e7eb;border-radius:12px;padding:20px;background:' + bg + ';color:' + fg + ';">' +
+          '<div style="font-size:12px;opacity:0.8;margin-bottom:6px;">REALBOX CARD</div>' +
+          '<h3 style="margin:0 0 8px;font-size:20px;">' + t + '</h3>' +
+          '<p style="margin:0;font-size:14px;opacity:0.9;">' + d + '</p>' +
+          '</div>';
+      }
+      if (currentPreset === 'notice') {
+        return '<div style="border-left:4px solid #2563eb;padding:14px 18px;background:' + bg + ';color:' + fg + ';border-radius:6px;">' +
+          '<strong style="display:block;font-size:15px;margin-bottom:4px;">' + t + '</strong>' +
+          '<span style="font-size:13px;">' + d + '</span>' +
+          '</div>';
+      }
+      return '<div style="padding:24px;border-radius:12px;background:' + bg + ';color:' + fg + ';">' +
+        '<h2 style="margin:0 0 8px;font-size:22px;">' + t + '</h2>' +
+        '<p style="margin:0;font-size:14px;opacity:0.9;">' + d + '</p>' +
+        '</div>';
+    }
+
+    function syncFromControls() {
+      codeEl.value = buildHtml();
+      syncFromCode();
+    }
+
+    function syncFromCode() {
+      previewEl.innerHTML = codeEl.value;
+      targetLabelEl.textContent = '스킨 #' + (skinEl.value || '1') + ' · ' + (pathEl.value || '/layout/basic/main.html');
+    }
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentPreset = btn.dataset.preset;
+        syncFromControls();
       });
-      const json = await res.json();
-      resultBox.textContent = JSON.stringify(json, null, 2);
+    });
+
+    [titleEl, descEl, bgEl, fgEl].forEach((el) => el.addEventListener('input', syncFromControls));
+    [codeEl, skinEl, pathEl].forEach((el) => el.addEventListener('input', syncFromCode));
+
+    document.getElementById('applyBtn').addEventListener('click', async () => {
+      logBoxEl.textContent = '스킨 반영 중...';
+      try {
+        const res = await fetch('/api/skin/patch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mall_id: mallEl.value.trim(),
+            skin_no: skinEl.value.trim(),
+            file_path: pathEl.value.trim(),
+            snippet_html: codeEl.value,
+          }),
+        });
+        const data = await res.json();
+        logBoxEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        logBoxEl.textContent = '오류: ' + err.message;
+      }
     });
 
     document.getElementById('refreshBtn').addEventListener('click', async () => {
-      resultBox.textContent = '토큰 갱신 중...';
-      const mall_id = document.getElementById('mall_id').value;
-      const res = await fetch('/api/token/refresh', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mall_id }),
-      });
-      const json = await res.json();
-      resultBox.textContent = JSON.stringify(json, null, 2);
+      logBoxEl.textContent = '토큰 갱신 중...';
+      try {
+        const res = await fetch('/api/token/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mall_id: mallEl.value.trim() }),
+        });
+        const data = await res.json();
+        logBoxEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        logBoxEl.textContent = '오류: ' + err.message;
+      }
     });
+
+    syncFromControls();
   </script>
 </body>
 </html>`);

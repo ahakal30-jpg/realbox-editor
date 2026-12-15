@@ -54,26 +54,11 @@ function extractMallId(query = {}) {
 }
 
 function getBasicAuthHeader() {
-  const encoded = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
-  return `Basic ${encoded}`;
+  const encoded = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64'); return `Basic ${encoded}`;
 }
 
 async function requestToken(mallId, params) {
-  const tokenUrl = `https://${mallId}.cafe24api.com/api/v2/oauth/token`;
-  const body = new URLSearchParams(params);
-
-  const res = await fetch(tokenUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: getBasicAuthHeader(),
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: body.toString(),
-  });
-
-  const data = await res.json();
-  if (!res.ok || data.error) {
-    throw new Error(data.error_description || data.error || `토큰 요청 실패 (${res.status})`);
+  const tokenUrl = `https://${mallId}.cafe24api.com/api/v2/oauth/token`; const body = new URLSearchParams(params);  const res = await fetch(tokenUrl, { method: 'POST', headers: { Authorization: getBasicAuthHeader(), 'Content-Type': 'application/x-www-form-urlencoded', }, body: body.toString(), });  const data = await res.json(); if (!res.ok \vert{}\vert{} data.error) { throw new Error(data.error_description \vert{}\vert{} data.error \vert{}\vert{} `토큰 요청 실패 (${res.status})`);
   }
 
   const store = loadTokens();
@@ -94,32 +79,7 @@ async function getValidAccessToken(mallId) {
   const store = loadTokens();
   const current = store[mallId];
   if (!current) {
-    throw new Error(`저장된 토큰이 없습니다 (${mallId}). OAuth 인증을 먼저 완료하세요.`);
-  }
-
-  const expiresAtMs = current.expires_at ? Date.parse(current.expires_at) : 0;
-  const shouldRefresh =
-    !current.access_token || (expiresAtMs && Date.now() >= expiresAtMs - 5 * 60 * 1000);
-
-  if (shouldRefresh && current.refresh_token) {
-    const refreshed = await requestToken(mallId, {
-      grant_type: 'refresh_token',
-      refresh_token: current.refresh_token,
-    });
-    return refreshed.access_token;
-  }
-
-  return current.access_token;
-}
-
-function replaceBetweenMarkers(originalHtml, snippetHtml) {
-  if (originalHtml.includes(START_MARKER) && originalHtml.includes(END_MARKER)) {
-    const startIdx = originalHtml.indexOf(START_MARKER) + START_MARKER.length;
-    const endIdx = originalHtml.indexOf(END_MARKER, startIdx);
-    if (endIdx !== -1) {
-      return (
-        originalHtml.slice(0, startIdx) +
-        `\n${snippetHtml}\n` +
+    throw new Error(`저장된 토큰이 없습니다 (${mallId}). OAuth 인증을 먼저 완료하세요.`); }  const expiresAtMs = current.expires_at ? Date.parse(current.expires_at) : 0; const shouldRefresh = !current.access_token \vert{}\vert{} (expiresAtMs && Date.now() >= expiresAtMs - 5 * 60 * 1000);  if (shouldRefresh && current.refresh_token) { const refreshed = await requestToken(mallId, { grant_type: 'refresh_token', refresh_token: current.refresh_token, }); return refreshed.access_token; }  return current.access_token; }  function replaceBetweenMarkers(originalHtml, snippetHtml) { if (originalHtml.includes(START_MARKER) && originalHtml.includes(END_MARKER)) { const startIdx = originalHtml.indexOf(START_MARKER) + START_MARKER.length; const endIdx = originalHtml.indexOf(END_MARKER, startIdx); if (endIdx !== -1) { return ( originalHtml.slice(0, startIdx) + `\n${snippetHtml}\n` +
         originalHtml.slice(endIdx)
       );
     }
@@ -151,9 +111,7 @@ app.get('/callback', async (req, res) => {
       code: String(code),
       redirect_uri: REDIRECT_URI,
     });
-    res.redirect(`/?mall_id=${encodeURIComponent(resolvedMallId)}&auth=success`);
-  } catch (err) {
-    res.status(500).send(`토큰 발급 실패: ${err.message}`);
+    res.redirect(`/?mall_id=${encodeURIComponent(resolvedMallId)}&auth=success`); } catch (err) { res.status(500).send(`토큰 발급 실패: ${err.message}`);
   }
 });
 
@@ -202,39 +160,12 @@ app.post('/api/skin/patch', async (req, res) => {
     const getRes = await fetch(`${baseEndpoint}?path=${encodeURIComponent(filePath)}`, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'X-Cafe24-Api-Version': CAFE24_API_VERSION,
-      },
-    });
-
-    const getJson = await getRes.json();
-    if (!getRes.ok) {
-      return res.status(getRes.status).json({
-        ok: false,
-        step: 'read_skin_page',
-        error: (getJson.error && getJson.error.message) || getJson.error || '스킨 파일 조회 실패',
-        raw: getJson,
-      });
-    }
-
-    const currentSource =
-      (getJson.page && getJson.page.source) ||
-      (getJson.pages && getJson.pages[0] && getJson.pages[0].source) ||
-      getJson.source ||
-      '';
-
-    const nextSource = replaceBetweenMarkers(currentSource, snippetHtml);
-
-    const putRes = await fetch(baseEndpoint, {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'X-Cafe24-Api-Version': CAFE24_API_VERSION, }, });  const getJson = await getRes.json(); if (!getRes.ok) { return res.status(getRes.status).json({ ok: false, step: 'read_skin_page', error: (getJson.error && getJson.error.message) \vert{}\vert{} getJson.error \vert{}\vert{} '스킨 파일 조회 실패', raw: getJson, }); }  const currentSource = (getJson.page && getJson.page.source) \vert{}\vert{} (getJson.pages && getJson.pages[0] && getJson.pages[0].source) \vert{}\vert{} getJson.source \vert{}\vert{} '';  const nextSource = replaceBetweenMarkers(currentSource, snippetHtml);  const putRes = await fetch(baseEndpoint, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
         'X-Cafe24-Api-Version': CAFE24_API_VERSION,
       },
       body: JSON.stringify({
-        shop_no: Number(shopNo) || 1,
+        shop_no: Number(skinNo) || 1,
         request: {
           path: filePath,
           source: nextSource,
@@ -364,219 +295,3 @@ app.get('/', (req, res) => {
     .log-box {
       background: #0f172a;
       color: #e2e8f0;
-      border-radius: 10px;
-      padding: 12px;
-      font-size: 12px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      max-height: 180px;
-      overflow: auto;
-      margin: 0;
-    }
-    @media (max-width: 900px) {
-      .split { grid-template-columns: 1fr; height: auto; }
-      .left-pane { border-right: 0; border-bottom: 1px solid #e2e8f0; }
-    }
-  </style>
-</head>
-<body>
-  <div class="topbar">
-    <div class="brand">
-      <span>리일박스 에디터</span>
-      <span class="badge ${tokenInfo ? 'badge-ok' : 'badge-warn'}">${
-        tokenInfo
-          ? `토큰 연결됨 (${selectedMall})`
-          : selectedMall
-            ? `토큰 미연결 (${selectedMall})`
-            : '쇼핑몰 ID 대기'
-      }</span>
-    </div>
-    <div class="top-actions">
-      <button type="button" class="btn-ghost" id="refreshBtn">토큰 갱신</button>
-      <button type="button" class="btn-primary" id="applyBtn">스킨에 반영</button>
-    </div>
-  </div>
-
-  <div class="split">
-    <div class="left-pane">
-      <div class="section">
-        <div class="section-title">스킨 대상 설정</div>
-        <div class="grid-2">
-          <div>
-            <label for="mall_id">쇼핑몰 ID</label>
-            <input id="mall_id" value="${selectedMall}" placeholder="구매자 쇼핑몰 ID 입력" />
-          </div>
-          <div>
-            <label for="skin_no">스킨 번호</label>
-            <input id="skin_no" value="${shopNo}" />
-          </div>
-        </div>
-        <label for="file_path">스킨 파일 경로</label>
-        <input id="file_path" value="/layout/basic/main.html" />
-      </div>
-
-      <div class="section">
-        <div class="section-title">블록 프리셋 및 속성</div>
-        <div class="preset-row">
-          <button type="button" class="preset-btn active" data-preset="banner">배너</button>
-          <button type="button" class="preset-btn" data-preset="card">카드</button>
-          <button type="button" class="preset-btn" data-preset="notice">공지</button>
-        </div>
-        <label for="title_text">제목</label>
-        <input id="title_text" value="리일박스 시즌 프로모션" />
-        <label for="desc_text">설명</label>
-        <input id="desc_text" value="선택한 스킨 영역에 바로 반영되는 리일박스 블록입니다." />
-        <div class="grid-2">
-          <div>
-            <label for="bg_color">배경색</label>
-            <input id="bg_color" type="color" value="#111827" style="height:36px;padding:3px;" />
-          </div>
-          <div>
-            <label for="text_color">글자색</label>
-            <input id="text_color" type="color" value="#ffffff" style="height:36px;padding:3px;" />
-          </div>
-        </div>
-      </div>
-
-      <div class="section">
-        <div class="section-title">삽입 HTML (${START_MARKER} ~ ${END_MARKER})</div>
-        <textarea id="snippet_html" class="code"></textarea>
-      </div>
-    </div>
-
-    <div class="right-pane">
-      <div class="preview-card">
-        <div class="preview-bar">
-          <span>실시간 미리보기</span>
-          <span id="targetLabel">스킨 #${shopNo} · /layout/basic/main.html</span>
-        </div>
-        <div class="preview-stage" id="previewStage"></div>
-      </div>
-
-      <div class="preview-card">
-        <div class="preview-bar"><span>반영 로그</span></div>
-        <pre class="log-box" id="logBox">대기 중...</pre>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    const params = new URLSearchParams(window.location.search);
-    const mallEl = document.getElementById('mall_id');
-    const skinEl = document.getElementById('skin_no');
-    const pathEl = document.getElementById('file_path');
-    const titleEl = document.getElementById('title_text');
-    const descEl = document.getElementById('desc_text');
-    const bgEl = document.getElementById('bg_color');
-    const fgEl = document.getElementById('text_color');
-    const codeEl = document.getElementById('snippet_html');
-    const previewEl = document.getElementById('previewStage');
-    const targetLabelEl = document.getElementById('targetLabel');
-    const logBoxEl = document.getElementById('logBox');
-
-    if (params.get('mall_id')) {
-      mallEl.value = params.get('mall_id').trim();
-    }
-
-    let currentPreset = 'banner';
-
-    function buildHtml() {
-      const t = titleEl.value.replace(/</g, '&lt;');
-      const d = descEl.value.replace(/</g, '&lt;');
-      const bg = bgEl.value;
-      const fg = fgEl.value;
-
-      if (currentPreset === 'card') {
-        return '<div style="border:1px solid #e5e7eb;border-radius:12px;padding:20px;background:' + bg + ';color:' + fg + ';">' +
-          '<div style="font-size:12px;opacity:0.8;margin-bottom:6px;">REALBOX CARD</div>' +
-          '<h3 style="margin:0 0 8px;font-size:20px;">' + t + '</h3>' +
-          '<p style="margin:0;font-size:14px;opacity:0.9;">' + d + '</p>' +
-          '</div>';
-      }
-      if (currentPreset === 'notice') {
-        return '<div style="border-left:4px solid #2563eb;padding:14px 18px;background:' + bg + ';color:' + fg + ';border-radius:6px;">' +
-          '<strong style="display:block;font-size:15px;margin-bottom:4px;">' + t + '</strong>' +
-          '<span style="font-size:13px;">' + d + '</span>' +
-          '</div>';
-      }
-      return '<div style="padding:24px;border-radius:12px;background:' + bg + ';color:' + fg + ';">' +
-        '<h2 style="margin:0 0 8px;font-size:22px;">' + t + '</h2>' +
-        '<p style="margin:0;font-size:14px;opacity:0.9;">' + d + '</p>' +
-        '</div>';
-    }
-
-    function syncFromControls() {
-      codeEl.value = buildHtml();
-      syncFromCode();
-    }
-
-    function syncFromCode() {
-      previewEl.innerHTML = codeEl.value;
-      targetLabelEl.textContent = '스킨 #' + (skinEl.value || '1') + ' · ' + (pathEl.value || '/layout/basic/main.html');
-    }
-
-    document.querySelectorAll('.preset-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        currentPreset = btn.dataset.preset;
-        syncFromControls();
-      });
-    });
-
-    [titleEl, descEl, bgEl, fgEl].forEach((el) => el.addEventListener('input', syncFromControls));
-    [codeEl, skinEl, pathEl].forEach((el) => el.addEventListener('input', syncFromCode));
-
-    document.getElementById('applyBtn').addEventListener('click', async () => {
-      const targetMall = mallEl.value.trim();
-      if (!targetMall) {
-        logBoxEl.textContent = '쇼핑몰 ID를 먼저 입력하세요.';
-        return;
-      }
-      logBoxEl.textContent = '스킨 반영 중...';
-      try {
-        const res = await fetch('/api/skin/patch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mall_id: targetMall,
-            skin_no: skinEl.value.trim(),
-            file_path: pathEl.value.trim(),
-            snippet_html: codeEl.value,
-          }),
-        });
-        const data = await res.json();
-        logBoxEl.textContent = JSON.stringify(data, null, 2);
-      } catch (err) {
-        logBoxEl.textContent = '오류: ' + err.message;
-      }
-    });
-
-    document.getElementById('refreshBtn').addEventListener('click', async () => {
-      const targetMall = mallEl.value.trim();
-      if (!targetMall) {
-        logBoxEl.textContent = '쇼핑몰 ID를 먼저 입력하세요.';
-        return;
-      }
-      logBoxEl.textContent = '토큰 갱신 중...';
-      try {
-        const res = await fetch('/api/token/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mall_id: targetMall }),
-        });
-        const data = await res.json();
-        logBoxEl.textContent = JSON.stringify(data, null, 2);
-      } catch (err) {
-        logBoxEl.textContent = '오류: ' + err.message;
-      }
-    });
-
-    syncFromControls();
-  </script>
-</body>
-</html>`);
-});
-
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server listening on port ${PORT}`);
-});

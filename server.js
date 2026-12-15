@@ -37,7 +37,8 @@ function saveTokens(store) {
   }
 }
 
-function extractMallId({ mall_id, iss }) {
+function extractMallId(query = {}) {
+  const { mall_id, iss } = query;
   if (mall_id && String(mall_id).trim()) {
     return String(mall_id).trim();
   }
@@ -54,7 +55,11 @@ function extractMallId({ mall_id, iss }) {
 
 function getBasicAuthHeader() {
   const encoded = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
-  return `Basic ${encoded}`; }  async function requestToken(mallId, params) { const tokenUrl = `https://${mallId}.cafe24api.com/api/v2/oauth/token`;
+  return `Basic ${encoded}`;
+}
+
+async function requestToken(mallId, params) {
+  const tokenUrl = `https://${mallId}.cafe24api.com/api/v2/oauth/token`;
   const body = new URLSearchParams(params);
 
   const res = await fetch(tokenUrl, {
@@ -68,7 +73,28 @@ function getBasicAuthHeader() {
 
   const data = await res.json();
   if (!res.ok || data.error) {
-    throw new Error(data.error_description || data.error || `토큰 요청 실패 (${res.status})`); }  const store = loadTokens(); store[mallId] = { mall_id: mallId, access_token: data.access_token, refresh_token: data.refresh_token \vert{}\vert{} store[mallId]?.refresh_token \vert{}\vert{} '', expires_at: data.expires_at, refresh_token_expires_at: data.refresh_token_expires_at, updated_at: new Date().toISOString(), }; saveTokens(store); return store[mallId]; }  async function getValidAccessToken(mallId) { const store = loadTokens(); const current = store[mallId]; if (!current) { throw new Error(`저장된 토큰이 없습니다 (${mallId}). OAuth 인증을 먼저 완료하세요.`);
+    throw new Error(data.error_description || data.error || `토큰 요청 실패 (${res.status})`);
+  }
+
+  const store = loadTokens();
+  const prevMallToken = store[mallId] || {};
+  store[mallId] = {
+    mall_id: mallId,
+    access_token: data.access_token,
+    refresh_token: data.refresh_token || prevMallToken.refresh_token || '',
+    expires_at: data.expires_at,
+    refresh_token_expires_at: data.refresh_token_expires_at,
+    updated_at: new Date().toISOString(),
+  };
+  saveTokens(store);
+  return store[mallId];
+}
+
+async function getValidAccessToken(mallId) {
+  const store = loadTokens();
+  const current = store[mallId];
+  if (!current) {
+    throw new Error(`저장된 토큰이 없습니다 (${mallId}). OAuth 인증을 먼저 완료하세요.`);
   }
 
   const expiresAtMs = current.expires_at ? Date.parse(current.expires_at) : 0;
@@ -93,14 +119,117 @@ function replaceBetweenMarkers(originalHtml, snippetHtml) {
     if (endIdx !== -1) {
       return (
         originalHtml.slice(0, startIdx) +
-        `\n${snippetHtml}\n` + originalHtml.slice(endIdx) ); } } return `${originalHtml}\n${START_MARKER}\n${snippetHtml}\n${END_MARKER}\n`; }  app.get('/health', (req, res) => { res.json({ ok: true, service: 'realbox-editor' }); });  app.get('/callback', async (req, res) => { const { code, mall_id, iss, error, error_description } = req.query; const resolvedMallId = extractMallId({ mall_id, iss });  if (error) { return res.status(400).send(`인증 오류: ${error} (${error_description \vert{}\vert{} ''})`); } if (!code \vert{}\vert{} !resolvedMallId) { return res.status(400).send('code 또는 mall_id(iss) 파라미터가 없습니다.'); } if (!CLIENT_SECRET) { return res.status(500).send('Railway Variables에 CAFE24_CLIENT_SECRET이 설정되지 않았습니다.'); }  try { await requestToken(resolvedMallId, { grant_type: 'authorization_code', code: String(code), redirect_uri: REDIRECT_URI, }); res.redirect(`/?mall_id=${encodeURIComponent(resolvedMallId)}&auth=success`);
+        `\n${snippetHtml}\n` +
+        originalHtml.slice(endIdx)
+      );
+    }
+  }
+  return `${originalHtml}\n${START_MARKER}\n${snippetHtml}\n${END_MARKER}\n`;
+}
+
+app.get('/health', (req, res) => {
+  res.json({ ok: true, service: 'realbox-editor' });
+});
+
+app.get('/callback', async (req, res) => {
+  const { code, mall_id, iss, error, error_description } = req.query;
+  const resolvedMallId = extractMallId({ mall_id, iss });
+
+  if (error) {
+    return res.status(400).send(`인증 오류: ${error} (${error_description || ''})`);
+  }
+  if (!code || !resolvedMallId) {
+    return res.status(400).send('code 또는 mall_id(iss) 파라미터가 없습니다.');
+  }
+  if (!CLIENT_SECRET) {
+    return res.status(500).send('Railway Variables에 CAFE24_CLIENT_SECRET이 설정되지 않았습니다.');
+  }
+
+  try {
+    await requestToken(resolvedMallId, {
+      grant_type: 'authorization_code',
+      code: String(code),
+      redirect_uri: REDIRECT_URI,
+    });
+    res.redirect(`/?mall_id=${encodeURIComponent(resolvedMallId)}&auth=success`);
   } catch (err) {
-    res.status(500).send(`토큰 발급 실패: ${err.message}`); } });  app.post('/api/token/refresh', async (req, res) => { const mallId = String(req.body.mall_id \vert{}\vert{} '').trim(); if (!mallId) { return res.status(400).json({ ok: false, error: 'mall_id가 필요합니다.' }); } try { const store = loadTokens(); const refreshToken = store[mallId]?.refresh_token; if (!refreshToken) { return res.status(400).json({ ok: false, error: '갱신할 refresh_token이 없습니다.' }); } const updated = await requestToken(mallId, { grant_type: 'refresh_token', refresh_token: refreshToken, }); res.json({ ok: true, mall_id: mallId, expires_at: updated.expires_at, refresh_token_expires_at: updated.refresh_token_expires_at, }); } catch (err) { res.status(500).json({ ok: false, error: err.message }); } });  app.post('/api/skin/patch', async (req, res) => { const mallId = String(req.body.mall_id \vert{}\vert{} '').trim(); const skinNo = String(req.body.skin_no \vert{}\vert{} '1').trim(); const filePath = String(req.body.file_path \vert{}\vert{} '/layout/basic/main.html').trim(); const snippetHtml = String(req.body.snippet_html \vert{}\vert{} '');  if (!mallId \vert{}\vert{} !filePath) { return res.status(400).json({ ok: false, error: 'mall_id와 file_path는 필수입니다.' }); }  try { const accessToken = await getValidAccessToken(mallId); const endpoint = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${encodeURIComponent( skinNo )}/pages?path=${encodeURIComponent(filePath)}`;
+    res.status(500).send(`토큰 발급 실패: ${err.message}`);
+  }
+});
+
+app.post('/api/token/refresh', async (req, res) => {
+  const mallId = String((req.body && req.body.mall_id) || '').trim();
+  if (!mallId) {
+    return res.status(400).json({ ok: false, error: 'mall_id가 필요합니다.' });
+  }
+  try {
+    const store = loadTokens();
+    const refreshToken = store[mallId] && store[mallId].refresh_token;
+    if (!refreshToken) {
+      return res.status(400).json({ ok: false, error: '갱신할 refresh_token이 없습니다.' });
+    }
+    const updated = await requestToken(mallId, {
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    });
+    res.json({
+      ok: true,
+      mall_id: mallId,
+      expires_at: updated.expires_at,
+      refresh_token_expires_at: updated.refresh_token_expires_at,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/skin/patch', async (req, res) => {
+  const mallId = String((req.body && req.body.mall_id) || '').trim();
+  const skinNo = String((req.body && req.body.skin_no) || '1').trim();
+  const filePath = String((req.body && req.body.file_path) || '/layout/basic/main.html').trim();
+  const snippetHtml = String((req.body && req.body.snippet_html) || '');
+
+  if (!mallId || !filePath) {
+    return res.status(400).json({ ok: false, error: 'mall_id와 file_path는 필수입니다.' });
+  }
+
+  try {
+    const accessToken = await getValidAccessToken(mallId);
+    const endpoint = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${encodeURIComponent(
+      skinNo
+    )}/pages?path=${encodeURIComponent(filePath)}`;
 
     const getRes = await fetch(endpoint, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', 'X-Cafe24-Api-Version': CAFE24_API_VERSION, }, });  const getJson = await getRes.json(); if (!getRes.ok) { return res.status(getRes.status).json({ ok: false, step: 'read_skin_page', error: getJson.error?.message \vert{}\vert{} getJson.error \vert{}\vert{} '스킨 파일 조회 실패', raw: getJson, }); }  const currentSource = getJson.page?.source \vert{}\vert{} getJson.pages?.[0]?.source \vert{}\vert{} getJson.source \vert{}\vert{} '';  const nextSource = replaceBetweenMarkers(currentSource, snippetHtml);  const putRes = await fetch(endpoint, { method: 'PUT', headers: { Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'X-Cafe24-Api-Version': CAFE24_API_VERSION,
+      },
+    });
+
+    const getJson = await getRes.json();
+    if (!getRes.ok) {
+      return res.status(getRes.status).json({
+        ok: false,
+        step: 'read_skin_page',
+        error: (getJson.error && getJson.error.message) || getJson.error || '스킨 파일 조회 실패',
+        raw: getJson,
+      });
+    }
+
+    const currentSource =
+      (getJson.page && getJson.page.source) ||
+      (getJson.pages && getJson.pages[0] && getJson.pages[0].source) ||
+      getJson.source ||
+      '';
+
+    const nextSource = replaceBetweenMarkers(currentSource, snippetHtml);
+
+    const putRes = await fetch(endpoint, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
         'X-Cafe24-Api-Version': CAFE24_API_VERSION,
       },
@@ -118,7 +247,7 @@ function replaceBetweenMarkers(originalHtml, snippetHtml) {
       return res.status(putRes.status).json({
         ok: false,
         step: 'update_skin_page',
-        error: putJson.error?.message || putJson.error || '스킨 파일 덮어쓰기 실패',
+        error: (putJson.error && putJson.error.message) || putJson.error || '스킨 파일 덮어쓰기 실패',
         raw: putJson,
       });
     }
@@ -304,7 +433,7 @@ app.get('/', (req, res) => {
       </div>
 
       <div class="section">
-        <div class="section-title">삽입 HTML (${START_MARKER} ~${END_MARKER})</div>
+        <div class="section-title">삽입 HTML (${START_MARKER} ~ ${END_MARKER})</div>
         <textarea id="snippet_html" class="code"></textarea>
       </div>
     </div>
@@ -399,4 +528,40 @@ app.get('/', (req, res) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            mall_id:
+            mall_id: mallEl.value.trim(),
+            skin_no: skinEl.value.trim(),
+            file_path: pathEl.value.trim(),
+            snippet_html: codeEl.value,
+          }),
+        });
+        const data = await res.json();
+        logBoxEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        logBoxEl.textContent = '오류: ' + err.message;
+      }
+    });
+
+    document.getElementById('refreshBtn').addEventListener('click', async () => {
+      logBoxEl.textContent = '토큰 갱신 중...';
+      try {
+        const res = await fetch('/api/token/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mall_id: mallEl.value.trim() }),
+        });
+        const data = await res.json();
+        logBoxEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        logBoxEl.textContent = '오류: ' + err.message;
+      }
+    });
+
+    syncFromControls();
+  </script>
+</body>
+</html>`);
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server listening on port ${PORT}`);
+});

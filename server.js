@@ -12,7 +12,7 @@ const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || '';
 const REDIRECT_URI =
   process.env.CAFE24_REDIRECT_URI ||
   'https://extraordinary-enthusiasm-production-f2e00907.up.railway.app/callback';
-const CAFE24_API_VERSION = process.env.CAFE24_API_VERSION || '2026-09-01';
+const CAFE24_API_VERSION = process.env.CAFE24_API_VERSION || '2026-12-01';
 const TOKEN_STORE_PATH = path.join('/tmp', 'cafe24-tokens.json');
 
 const START_MARKER = '<!-- REALBOX_START -->';
@@ -128,7 +128,7 @@ function replaceBetweenMarkers(originalHtml, snippetHtml) {
 }
 
 app.get('/health', (req, res) => {
-  res.json({ ok: true, service: 'realbox-editor' });
+  res.json({ ok: true, service: 'realbox-editor', api_version: CAFE24_API_VERSION });
 });
 
 app.get('/callback', async (req, res) => {
@@ -257,6 +257,7 @@ app.post('/api/skin/patch', async (req, res) => {
       mall_id: mallId,
       skin_no: skinNo,
       file_path: filePath,
+      api_version: CAFE24_API_VERSION,
       updated_at: new Date().toISOString(),
     });
   } catch (err) {
@@ -266,9 +267,9 @@ app.post('/api/skin/patch', async (req, res) => {
 
 app.get('/', (req, res) => {
   const store = loadTokens();
-  const mallIds = Object.keys(store);
-  const selectedMall = extractMallId(req.query) || mallIds[0] || '';
+  const selectedMall = extractMallId(req.query);
   const tokenInfo = selectedMall ? store[selectedMall] : null;
+  const shopNo = String((req.query && req.query.shop_no) || '1').trim() || '1';
 
   res.type('html').send(`<!doctype html>
 <html lang="ko">
@@ -382,7 +383,11 @@ app.get('/', (req, res) => {
     <div class="brand">
       <span>리일박스 에디터</span>
       <span class="badge ${tokenInfo ? 'badge-ok' : 'badge-warn'}">${
-        tokenInfo ? `토큰 연결됨 (${selectedMall})` : '토큰 미연결'
+        tokenInfo
+          ? `토큰 연결됨 (${selectedMall})`
+          : selectedMall
+            ? `토큰 미연결 (${selectedMall})`
+            : '쇼핑몰 ID 대기'
       }</span>
     </div>
     <div class="top-actions">
@@ -398,11 +403,11 @@ app.get('/', (req, res) => {
         <div class="grid-2">
           <div>
             <label for="mall_id">쇼핑몰 ID</label>
-            <input id="mall_id" value="${selectedMall}" placeholder="구매자 쇼핑몰 ID" />
+            <input id="mall_id" value="${selectedMall}" placeholder="구매자 쇼핑몰 ID 입력" />
           </div>
           <div>
             <label for="skin_no">스킨 번호</label>
-            <input id="skin_no" value="1" />
+            <input id="skin_no" value="${shopNo}" />
           </div>
         </div>
         <label for="file_path">스킨 파일 경로</label>
@@ -442,7 +447,7 @@ app.get('/', (req, res) => {
       <div class="preview-card">
         <div class="preview-bar">
           <span>실시간 미리보기</span>
-          <span id="targetLabel">스킨 #1 · /layout/basic/main.html</span>
+          <span id="targetLabel">스킨 #${shopNo} · /layout/basic/main.html</span>
         </div>
         <div class="preview-stage" id="previewStage"></div>
       </div>
@@ -469,7 +474,7 @@ app.get('/', (req, res) => {
     const logBoxEl = document.getElementById('logBox');
 
     if (params.get('mall_id')) {
-      mallEl.value = params.get('mall_id');
+      mallEl.value = params.get('mall_id').trim();
     }
 
     let currentPreset = 'banner';
@@ -522,13 +527,18 @@ app.get('/', (req, res) => {
     [codeEl, skinEl, pathEl].forEach((el) => el.addEventListener('input', syncFromCode));
 
     document.getElementById('applyBtn').addEventListener('click', async () => {
+      const targetMall = mallEl.value.trim();
+      if (!targetMall) {
+        logBoxEl.textContent = '쇼핑몰 ID를 먼저 입력하세요.';
+        return;
+      }
       logBoxEl.textContent = '스킨 반영 중...';
       try {
         const res = await fetch('/api/skin/patch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            mall_id: mallEl.value.trim(),
+            mall_id: targetMall,
             skin_no: skinEl.value.trim(),
             file_path: pathEl.value.trim(),
             snippet_html: codeEl.value,
@@ -542,12 +552,17 @@ app.get('/', (req, res) => {
     });
 
     document.getElementById('refreshBtn').addEventListener('click', async () => {
+      const targetMall = mallEl.value.trim();
+      if (!targetMall) {
+        logBoxEl.textContent = '쇼핑몰 ID를 먼저 입력하세요.';
+        return;
+      }
       logBoxEl.textContent = '토큰 갱신 중...';
       try {
         const res = await fetch('/api/token/refresh', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mall_id: mallEl.value.trim() }),
+          body: JSON.stringify({ mall_id: targetMall }),
         });
         const data = await res.json();
         logBoxEl.textContent = JSON.stringify(data, null, 2);

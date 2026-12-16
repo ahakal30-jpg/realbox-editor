@@ -12,9 +12,7 @@ const PUBLIC_BASE_URL = (
 
 app.use((req, res, next) => {
   const origin = req.headers.origin || "";
-  const allowedOrigins = new Set([
-    "https://api.d-j.co.kr"
-  ]);
+  const allowedOrigins = new Set(["https://api.d-j.co.kr"]);
   const isAllowed =
     allowedOrigins.has(origin) ||
     /^https:\/\/[a-z0-9-]+\.cafe24\.com$/i.test(origin);
@@ -39,8 +37,11 @@ app.use(express.urlencoded({ extended: true }));
 
 const DATA_ROOT = path.join(__dirname, "data");
 const UPLOAD_ROOT = path.join(__dirname, "uploads");
+const TMP_ROOT = path.join(UPLOAD_ROOT, "_tmp");
+
 fs.mkdirSync(DATA_ROOT, { recursive: true });
 fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+fs.mkdirSync(TMP_ROOT, { recursive: true });
 
 function sanitizeSegment(value, fallback = "default") {
   const cleaned = String(value || "")
@@ -76,20 +77,11 @@ app.use("/uploads", express.static(UPLOAD_ROOT));
 
 const storage = multer.diskStorage({
   destination(req, file, cb) {
-    const mallId = sanitizeSegment(
-      req.headers["x-mall-id"] || req.query?.mall_id || req.body?.mall_id,
-      "common"
-    );
-    const groupId = sanitizeSegment(
-      req.headers["x-group-id"] || req.query?.group_id || req.body?.group_id,
-      "default"
-    );
-    const destDir = path.join(UPLOAD_ROOT, mallId, groupId);
-    fs.mkdirSync(destDir, { recursive: true });
-    cb(null, destDir);
+    fs.mkdirSync(TMP_ROOT, { recursive: true });
+    cb(null, TMP_ROOT);
   },
   filename(req, file, cb) {
-    const ext = path.extname(file.originalname || "").toLowerCase() || ".png";
+    const ext = path.extname(file.originalname || "").toLowerCase() || ".jpg";
     const base = path
       .basename(file.originalname || "image", ext)
       .replace(/[^a-zA-Z0-9_-]/g, "_")
@@ -129,16 +121,47 @@ function handleUpload(req, res) {
     req.headers["x-group-id"] || req.query?.group_id || req.body?.group_id,
     "default"
   );
-  const fileUrl = `${PUBLIC_BASE_URL}/${mallId}/${groupId}/${uploadedFile.filename}`;
+
+  // 임시 경로에 저장된 상태를 반환하고, 저장 완료 시 계정/폴더로 확정 이동
+  const tempUrl = `${PUBLIC_BASE_URL}/uploads/_tmp/${uploadedFile.filename}`;
 
   return res.status(200).json({
     ok: true,
-    url: fileUrl,
-    imageUrl: fileUrl,
+    url: tempUrl,
+    imageUrl: tempUrl,
+    tempUrl,
     fileName: uploadedFile.filename,
     mall_id: mallId,
     group_id: groupId
   });
+}
+
+function commitItemToAccountFolder(item, safeMall, safeGroup) {
+  if (!item || typeof item !== "object") return item;
+  const rawUrl = String(item.imageUrl || item.url || item.tempUrl || "").trim();
+  if (!rawUrl) return item;
+
+  const match = rawUrl.match(/\/([^/?#]+)(?:[?#].*)?$/);
+  const fileName = sanitizeSegment(match ? match[1] : item.fileName || "", "");
+  if (!fileName) return item;
+
+  const tmpFile = path.join(TMP_ROOT, fileName);
+  const accountDir = path.join(UPLOAD_ROOT, safeMall, safeGroup);
+  const accountFile = path.join(accountDir, fileName);
+
+  fs.mkdirSync(accountDir, { recursive: true });
+
+  if (fs.existsSync(tmpFile)) {
+    fs.renameSync(tmpFile, accountFile);
+  }
+
+  const finalUrl = `${PUBLIC_BASE_URL}/${safeMall}/${safeGroup}/${fileName}`;
+  return {
+    ...item,
+    fileName,
+    imageUrl: finalUrl,
+    url: finalUrl
+  };
 }
 
 function getBannerStorePath(mallId, groupId) {
@@ -155,22 +178,28 @@ app.post("/api/upload/image", runUploadAny, handleUpload);
 app.post("/api/banners/save", (req, res) => {
   const mallId = req.body?.mall_id || req.query?.mall_id;
   const groupId = req.body?.group_id || req.query?.group_id || "dbj_banner_01";
-  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
 
   if (!mallId) {
     return res.status(400).json({ ok: false, error: "mall_id가 필요합니다." });
   }
 
-  const storePath = getBannerStorePath(mallId, groupId);
+  const safeMall = sanitizeSegment(mallId, "common");
+  const safeGroup = sanitizeSegment(groupId, "dbj_banner_01");
+  const committedItems = rawItems.map((it) =>
+    commitItemToAccountFolder(it, safeMall, safeGroup)
+  );
+
+  const storePath = getBannerStorePath(safeMall, safeGroup);
   const record = {
-    mall_id: String(mallId),
-    group_id: String(groupId),
+    mall_id: safeMall,
+    group_id: safeGroup,
     updatedAt: new Date().toISOString(),
-    items
+    items: committedItems
   };
 
   fs.writeFileSync(storePath, JSON.stringify(record, null, 2), "utf8");
-  return res.status(200).json({ ok: true, data: record });
+  return res.status(200).json({ ok: true, items: committedItems, data: record });
 });
 
 app.get("/api/banners", (req, res) => {

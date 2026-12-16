@@ -4,24 +4,29 @@ const crypto = require('crypto');
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// Railway Variables 등 환경 변수에서 민감 정보 읽기
 const PORT = process.env.PORT || 3000;
 const CLIENT_ID = process.env.CAFE24_CLIENT_ID || '';
 const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || '';
 const REDIRECT_URI = process.env.CAFE24_REDIRECT_URI || '';
 const DEFAULT_SCOPE = process.env.CAFE24_SCOPE || 'mall.read_design,mall.write_design';
 
-// 서버 메모리 저장소 (실운영에서는 DB나 암호화된 저장소로 교체 권장)
-const authStateStore = new Map(); // state -> { mallId, createdAt }
-const tokenStore = new Map();     // mallId -> { accessToken, refreshToken, expiresAt, updatedAt }
-const rollbackStore = new Map();  // `${mallId}:${skinNo}:${filePath}` -> previousSources
+const authStateStore = new Map();
+const tokenStore = new Map();
+const rollbackStore = new Map();
 
-// 1) mall_id 형식 검증
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function isValidMallId(mallId) {
   return typeof mallId === 'string' && /^[a-z0-9-]+$/i.test(mallId.trim());
 }
 
-// 2) 이미지·영상 소스 URL 안전 검증 (https:// 또는 루트 상대경로만 허용)
 function isSafeMediaUrl(url) {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
@@ -32,7 +37,6 @@ function isSafeMediaUrl(url) {
   return trimmed.startsWith('https://') || trimmed.startsWith('/');
 }
 
-// 3) 파일 경로 안전 검증 (상위 경로 이동 ../ 차단)
 function isSafeFilePath(filePath) {
   if (typeof filePath !== 'string') return false;
   const normalized = filePath.trim();
@@ -42,9 +46,20 @@ function isSafeFilePath(filePath) {
   return true;
 }
 
-// 4) 카페24 인증 시작 (state 생성 후 인증코드 요청 URL 반환)
+app.get('/', (req, res) => {
+  const mallId = String(req.query.mall_id || '').trim();
+  const safeMallId = escapeHtml(mallId || '미입력');
+  res.send(`
+    <div style="font-family: sans-serif; padding: 24px;">
+      <h3>리일박스 에디터 연결 확인</h3>
+      <p>쇼핑몰 ID: <strong>${safeMallId}</strong></p>
+      <p>서버가 정상 실행 중입니다.</p>
+    </div>
+  `);
+});
+
 app.get('/auth/start', (req, res) => {
-  const mallId = (req.query.mall_id || '').trim();
+  const mallId = String(req.query.mall_id || '').trim();
   if (!isValidMallId(mallId)) {
     return res.status(400).json({ ok: false, message: '올바른 mall_id가 필요합니다.' });
   }
@@ -67,7 +82,6 @@ app.get('/auth/start', (req, res) => {
   return res.json({ ok: true, authorizeUrl });
 });
 
-// 5) 카페24 OAuth 콜백 (state 검증 및 액세스 토큰 발급)
 app.get('/auth/callback', async (req, res) => {
   try {
     const { code, state } = req.query;
@@ -76,7 +90,7 @@ app.get('/auth/callback', async (req, res) => {
     }
 
     const record = authStateStore.get(state);
-    authStateStore.delete(state); // 일회성 검증 후 즉시 삭제
+    authStateStore.delete(state);
 
     if (!record || Date.now() - record.createdAt > 10 * 60 * 1000) {
       return res.status(400).send('인증 state가 만료되었거나 올바르지 않습니다.');
@@ -85,7 +99,10 @@ app.get('/auth/callback', async (req, res) => {
     const mallId = record.mallId;
     const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
 
-    const tokenRes = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, { method: 'POST', headers: { Authorization: `Basic ${basicAuth}`,
+    const tokenRes = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
         'Content-Type': 'application/x-www-form-urlencoded'
       },
       body: new URLSearchParams({
@@ -108,11 +125,89 @@ app.get('/auth/callback', async (req, res) => {
       updatedAt: Date.now()
     });
 
-    return res.send(`<h3>${mallId} 토큰 저장 완료</h3><p>이제 에디터로 돌아가 테스트를 진행하세요.</p>`); } catch (err) { return res.status(500).json({ ok: false, message: '콜백 처리 중 오류 발생', error: err.message }); } });  // 6) 만료 임박 시 액세스 토큰 재발급 헬퍼 async function getValidAccessToken(mallId) { const current = tokenStore.get(mallId); if (!current) { throw new Error('저장된 토큰이 없습니다. 먼저 인증을 진행하세요.'); }  // 만료 5분 전이면 refresh_token으로 재발급 if (Date.now() > current.expiresAt - 5 * 60 * 1000 && current.refreshToken) { const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64'); const refreshRes = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
+    const safeMallId = escapeHtml(mallId);
+    return res.send(`<h3>${safeMallId} 토큰 저장 완료</h3><p>이제 에디터로 돌아가 테스트를 진행하세요.</p>`);
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: '콜백 처리 중 오류 발생', error: err.message });
+  }
+});
+
+async function getValidAccessToken(mallId) {
+  const current = tokenStore.get(mallId);
+  if (!current) {
+    throw new Error('저장된 토큰이 없습니다. 먼저 인증을 진행하세요.');
+  }
+
+  if (Date.now() > current.expiresAt - 5 * 60 * 1000 && current.refreshToken) {
+    const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
+    const refreshRes = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
       method: 'POST',
       headers: {
-        Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: current.refreshToken }).toString() });  const refreshData = await refreshRes.json(); if (refreshRes.ok && refreshData.access_token) { const expiresInSec = Number(refreshData.expires_in \vert{}\vert{} 7200); const nextToken = { accessToken: refreshData.access_token, refreshToken: refreshData.refresh_token \vert{}\vert{} current.refreshToken, expiresAt: Date.now() + expiresInSec * 1000, updatedAt: Date.now() }; tokenStore.set(mallId, nextToken); return nextToken.accessToken; } }  return current.accessToken; }  // 7) HTML 내 이미지·영상 소스(src, poster, <source>)만 선별 치환 function replaceMediaSourcesInHtml(html, replacements = []) { let updatedHtml = html;  for (const item of replacements) { if (!item \vert{}\vert{} !isSafeMediaUrl(item.newUrl)) { throw new Error('허용되지 않은 이미지/영상 URL이 포함되어 있습니다.'); } if (typeof item.oldUrl === 'string' && item.oldUrl.trim()) { const escapedOld = item.oldUrl.trim().replace(/[.*+?^${}()\vert{}[\]\\]/g, '\\$&'); const attrRegex = new RegExp(`((?:src\vert{}poster)\\s*=\\s*["'])${escapedOld}(["'])`, 'g');
-      updatedHtml = updatedHtml.replace(attrRegex, `$1${item.newUrl.trim()}$2`); } }  return updatedHtml; }  // 8) 덮어쓰기 저장 및 직전 상태 되돌리기 API app.post('/api/banner/overwrite', async (req, res) => { try { const { mallId, skinNo = '1', filePath, currentHtml, replacements = [], isRollback = false } = req.body \vert{}\vert{} {};  if (!isValidMallId(mallId)) { return res.status(400).json({ ok: false, message: 'mallId가 올바르지 않습니다.' }); } if (!isSafeFilePath(filePath)) { return res.status(400).json({ ok: false, message: '허용되지 않은 파일 경로입니다.' }); } if (typeof currentHtml !== 'string') { return res.status(400).json({ ok: false, message: '대상 HTML 내용이 필요합니다.' }); }  const historyKey = `${mallId}:${skinNo}:${filePath}`;
+        Authorization: `Basic ${basicAuth}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: current.refreshToken
+      }).toString()
+    });
+
+    const refreshData = await refreshRes.json();
+    if (refreshRes.ok && refreshData.access_token) {
+      const expiresInSec = Number(refreshData.expires_in || 7200);
+      const nextToken = {
+        accessToken: refreshData.access_token,
+        refreshToken: refreshData.refresh_token || current.refreshToken,
+        expiresAt: Date.now() + expiresInSec * 1000,
+        updatedAt: Date.now()
+      };
+      tokenStore.set(mallId, nextToken);
+      return nextToken.accessToken;
+    }
+  }
+
+  return current.accessToken;
+}
+
+function replaceMediaSourcesInHtml(html, replacements = []) {
+  let updatedHtml = html;
+
+  for (const item of replacements) {
+    if (!item || !isSafeMediaUrl(item.newUrl)) {
+      throw new Error('허용되지 않은 이미지/영상 URL이 포함되어 있습니다.');
+    }
+    if (typeof item.oldUrl === 'string' && item.oldUrl.trim()) {
+      const escapedOld = item.oldUrl.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const attrRegex = new RegExp(`((?:src|poster)\\s*=\\s*["'])${escapedOld}(["'])`, 'g');
+      updatedHtml = updatedHtml.replace(attrRegex, `$1${item.newUrl.trim()}$2`);
+    }
+  }
+
+  return updatedHtml;
+}
+
+app.post('/api/banner/overwrite', async (req, res) => {
+  try {
+    const {
+      mallId,
+      skinNo = '1',
+      filePath,
+      currentHtml,
+      replacements = [],
+      isRollback = false
+    } = req.body || {};
+
+    if (!isValidMallId(mallId)) {
+      return res.status(400).json({ ok: false, message: 'mallId가 올바르지 않습니다.' });
+    }
+    if (!isSafeFilePath(filePath)) {
+      return res.status(400).json({ ok: false, message: '허용되지 않은 파일 경로입니다.' });
+    }
+    if (typeof currentHtml !== 'string') {
+      return res.status(400).json({ ok: false, message: '대상 HTML 내용이 필요합니다.' });
+    }
+
+    const historyKey = `${mallId}:${skinNo}:${filePath}`;
     let nextHtml = currentHtml;
 
     if (isRollback) {
@@ -147,17 +242,6 @@ app.get('/auth/callback', async (req, res) => {
   }
 });
 
-// 9) 카페24 앱 실행 시 진입 화면 (/)
-app.get('/', (req, res) => {
-  const mallId = String(req.query.mall_id || '').trim();
-  res.send(`
-    <div style="font-family: sans-serif; padding: 24px;">
-      <h3>리일박스 에디터 연결 확인</h3>
-      <p>쇼핑몰 ID: <strong>${mallId || '미입력'}</strong></p>
-      <p>서버가 정상 실행 중입니다.</p>
-    </div>
-  `);
-});
-
 app.listen(PORT, () => {
-  console.log(`Banner
+  console.log(`Banner Manager server running on port ${PORT}`);
+});

@@ -1,25 +1,27 @@
-import express from "express";
-import cors from "cors";
+import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { URL } from "node:url";
 
-const app = express();
-app.use(cors());
-app.use(express.json());
-
-const PORT = process.env.PORT || 3000;
-const CLIENT_ID = process.env.CAFE24_CLIENT_ID;
-const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET;
-const REDIRECT_URI = process.env.CAFE24_REDIRECT_URI;
+const PORT = Number(process.env.PORT || 3000);
+const CLIENT_ID = process.env.CAFE24_CLIENT_ID || "";
+const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || "";
+const REDIRECT_URI =
+  process.env.CAFE24_REDIRECT_URI ||
+  "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback";
 const API_VERSION = process.env.CAFE24_API_VERSION || "2026-12-01";
 
 const DATA_DIR = process.env.DATA_DIR || "/tmp/reelbox-data";
 const TOKENS_FILE = path.join(DATA_DIR, "tokens.json");
 const DRAFTS_FILE = path.join(DATA_DIR, "drafts.json");
 
-async function ensureDataDir() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-}
+process.on("uncaughtException", (err) => {
+  console.error("uncaughtException:", err);
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("unhandledRejection:", reason);
+});
 
 async function readJson(filePath, fallback) {
   try {
@@ -31,44 +33,53 @@ async function readJson(filePath, fallback) {
 }
 
 async function writeJson(filePath, data) {
-  await ensureDataDir();
+  await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.writeFile(filePath, JSON.stringify(data, null, 2), "utf8");
 }
 
-async function getTokenRecord(mallId) {
-  const tokens = await readJson(TOKENS_FILE, {});
-  return tokens[mallId] || null;
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  });
+  res.end(JSON.stringify(payload, null, 2));
 }
 
-async function saveTokenRecord(mallId, tokenPayload) {
-  const tokens = await readJson(TOKENS_FILE, {});
-  tokens[mallId] = {
-    ...tokenPayload,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeJson(TOKENS_FILE, tokens);
-  return tokens[mallId];
+async function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+      if (raw.length > 2 * 1024 * 1024) {
+        reject(new Error("Request body too large"));
+      }
+    });
+    req.on("end", () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
 }
 
-async function saveDraft(entry) {
-  const drafts = await readJson(DRAFTS_FILE, {});
-  const key = `${entry.mallId}:${entry.skinNo}:${entry.filePath}`;
-  drafts[key] = {
-    ...entry,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeJson(DRAFTS_FILE, drafts);
-  return drafts[key];
-}
-
-function resolveMallIdFromQuery(query) {
-  if (query?.mall_id) return String(query.mall_id).trim();
-  if (query?.iss) {
+function resolveMallId(searchParams) {
+  const mallIdParam = searchParams.get("mall_id");
+  if (mallIdParam && mallIdParam.trim()) {
+    return mallIdParam.trim();
+  }
+  const issParam = searchParams.get("iss");
+  if (issParam) {
     try {
-      const host = new URL(String(query.iss)).hostname;
+      const host = new URL(issParam).hostname;
       return host.split(".")[0];
     } catch {
-      // ignore invalid url
+      // ignore
     }
   }
   return "ecudemo414557";
@@ -76,47 +87,75 @@ function resolveMallIdFromQuery(query) {
 
 async function requestCafe24Token(mallId, paramsObj) {
   if (!CLIENT_ID || !CLIENT_SECRET) {
-    throw new Error("Missing CAFE24_CLIENT_ID or CAFE24_CLIENT_SECRET");
+    const err = new Error("Missing CAFE24_CLIENT_ID or CAFE24_CLIENT_SECRET");
+    err.status = 500;
+    throw err;
   }
 
   const tokenUrl = `https://${mallId}.cafe24api.com/api/v2/oauth/token`;
   const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
-  const body = new URLSearchParams(paramsObj);
+  const formBody = new URLSearchParams(paramsObj);
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), 15000);
 
   try {
-    const res = await fetch(tokenUrl, {
+    const response = await fetch(tokenUrl, {
       method: "POST",
       headers: {
         Authorization: `Basic ${basicAuth}`,
         "Content-Type": "application/x-www-form-urlencoded",
         Accept: "application/json",
       },
-      body: body.toString(),
+      body: formBody.toString(),
       signal: controller.signal,
     });
 
-    const text = await res.text();
-    let json;
+    const text = await response.text();
+    let parsed;
     try {
-      json = JSON.parse(text);
+      parsed = JSON.parse(text);
     } catch {
-      json = { raw: text };
+      parsed = { raw: text };
     }
 
-    if (!res.ok) {
-      const err = new Error(`Cafe24 token API ${res.status}`);
-      err.status = res.status;
-      err.details = json;
+    if (!response.ok) {
+      const err = new Error(`Cafe24 token request failed (${response.status})`);
+      err.status = response.status;
+      err.details = parsed;
       throw err;
     }
 
-    return json;
+    return parsed;
   } finally {
-    clearTimeout(timeout);
+    clearTimeout(timer);
   }
+}
+
+async function getTokenRecord(mallId) {
+  const map = await readJson(TOKENS_FILE, {});
+  return map[mallId] || null;
+}
+
+async function saveTokenRecord(mallId, tokenData) {
+  const map = await readJson(TOKENS_FILE, {});
+  map[mallId] = {
+    ...tokenData,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeJson(TOKENS_FILE, map);
+  return map[mallId];
+}
+
+async function saveDraft(entry) {
+  const map = await readJson(DRAFTS_FILE, {});
+  const key = `${entry.mallId}:${entry.skinNo}:${entry.filePath}`;
+  map[key] = {
+    ...entry,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeJson(DRAFTS_FILE, map);
+  return map[key];
 }
 
 async function getValidAccessToken(mallId) {
@@ -124,9 +163,9 @@ async function getValidAccessToken(mallId) {
   if (!record?.access_token) return null;
 
   const expiresAt = record.expires_at ? Date.parse(record.expires_at) : 0;
-  const isExpiringSoon = expiresAt > 0 && expiresAt - Date.now() < 5 * 60 * 1000;
+  const expiringSoon = expiresAt > 0 && expiresAt - Date.now() < 5 * 60 * 1000;
 
-  if (!isExpiringSoon) {
+  if (!expiringSoon) {
     return record.access_token;
   }
 
@@ -144,8 +183,10 @@ async function getValidAccessToken(mallId) {
 
 async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, accessToken }) {
   const cleanSkinNo = String(skinNo || "skin-skin1").replace(/^skin-/, "");
+  const targetFile = filePath || "img.html";
+
   const getUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/files?file_path=${encodeURIComponent(
-    filePath || "img.html"
+    targetFile
   )}`;
 
   const getRes = await fetch(getUrl, {
@@ -155,185 +196,3 @@ async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, acces
       "X-Cafe24-Api-Version": API_VERSION,
       "Content-Type": "application/json",
     },
-  });
-
-  const getData = await getRes.json().catch(() => ({}));
-  if (!getRes.ok) {
-    const err = new Error(`Cafe24 skin GET failed (${getRes.status})`);
-    err.status = getRes.status;
-    err.details = getData;
-    throw err;
-  }
-
-  const originalContent =
-    getData?.file?.content ??
-    getData?.files?.[0]?.content ??
-    "";
-
-  const updatedContent = originalContent
-    ? originalContent
-        .replace(/(<img\b[^>]*\bsrc=")([^"]*)(")/gi, `$1${newSrc}$3`)
-        .replace(/(<img\b[^>]*\bdata-src=")([^"]*)(")/gi, `$1${newSrc}$3`)
-    : `<img src="${newSrc}" data-src="${newSrc}" alt="수정 대상 이미지">`;
-
-  const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/files`;
-  const putRes = await fetch(putUrl, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "X-Cafe24-Api-Version": API_VERSION,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      shop_no: 1,
-      request: {
-        file_path: filePath || "img.html",
-        content: updatedContent,
-      },
-    }),
-  });
-
-  const putData = await putRes.json().catch(() => ({}));
-  if (!putRes.ok) {
-    const err = new Error(`Cafe24 skin PUT failed (${putRes.status})`);
-    err.status = putRes.status;
-    err.details = putData;
-    throw err;
-  }
-
-  return { updatedContent, apiResponse: putData };
-}
-
-app.get("/", (req, res) => {
-  res.json({
-    ok: true,
-    service: "reelbox-editor-server",
-    endpoints: ["/auth/callback", "/api/banner/overwrite"],
-  });
-});
-
-app.get("/auth/callback", async (req, res) => {
-  const mallId = resolveMallIdFromQuery(req.query);
-  const code = req.query?.code ? String(req.query.code) : "";
-
-  if (!code) {
-    return res.status(400).json({ ok: false, error: "missing_code", mallId });
-  }
-
-  try {
-    const tokenData = await requestCafe24Token(mallId, {
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: REDIRECT_URI,
-    });
-
-    await saveTokenRecord(mallId, tokenData);
-
-    return res.json({
-      ok: true,
-      mallId,
-      connected: true,
-      expires_at: tokenData.expires_at,
-    });
-  } catch (err) {
-    console.error("OAuth callback error:", err, err?.cause, err?.details);
-    return res.status(err.status || 500).json({
-      ok: false,
-      mallId,
-      error: err.message || String(err),
-      cause: err?.cause ? String(err.cause) : undefined,
-      details: err?.details,
-    });
-  }
-});
-
-app.post("/api/banner/overwrite", async (req, res) => {
-  const {
-    mallId = "ecudemo414557",
-    skinNo = "skin-skin1",
-    filePath = "img.html",
-    oldSrc = "",
-    newSrc = "",
-  } = req.body || {};
-
-  if (!newSrc) {
-    return res.status(400).json({ ok: false, error: "missing_newSrc" });
-  }
-
-  const updatedImgTag = `<img src="${newSrc}">`;
-  const updatedHtml = `<img\n  src="${newSrc}"\n  data-src="${newSrc}"\n  alt="수정 대상 이미지"\n>`;
-
-  await saveDraft({
-    mallId,
-    skinNo,
-    filePath,
-    oldSrc,
-    newSrc,
-    updatedImgTag,
-    updatedHtml,
-  });
-
-  try {
-    const accessToken = await getValidAccessToken(mallId);
-    if (!accessToken) {
-      return res.json({
-        ok: true,
-        saved: true,
-        accountApplied: false,
-        mallId,
-        skinNo,
-        resolvedSkinNo: skinNo,
-        filePath,
-        oldSrc,
-        newSrc,
-        registeredImageUrl: newSrc,
-        updatedImgTag,
-        updatedHtml,
-        message:
-          "서버에 저장 완료. 카페24 계정 스킨 반영을 위해 /auth/callback 토큰을 연결하세요.",
-      });
-    }
-
-    const skinResult = await overwriteCafe24SkinFile({
-      mallId,
-      skinNo,
-      filePath,
-      newSrc,
-      accessToken,
-    });
-
-    return res.json({
-      ok: true,
-      saved: true,
-      accountApplied: true,
-      mallId,
-      skinNo,
-      resolvedSkinNo: skinNo,
-      filePath,
-      oldSrc,
-      newSrc,
-      registeredImageUrl: newSrc,
-      updatedImgTag,
-      updatedHtml,
-      skinResult,
-      message: "서버 저장 및 카페24 계정 스킨 반영 완료.",
-    });
-  } catch (err) {
-    console.error("Skin overwrite error:", err, err?.details);
-    return res.status(err.status || 500).json({
-      ok: false,
-      saved: true,
-      accountApplied: false,
-      mallId,
-      skinNo,
-      filePath,
-      newSrc,
-      error: err.message || String(err),
-      details: err?.details,
-    });
-  }
-});
-
-app.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
-});

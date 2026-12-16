@@ -4,12 +4,14 @@ const path = require("node:path");
 const { URL } = require("node:url");
 
 const PORT = Number(process.env.PORT || 3000);
-const CLIENT_ID = process.env.CAFE24_CLIENT_ID || "";
+const CLIENT_ID = process.env.CAFE24_CLIENT_ID || "fDU6TYLkd6VQpPhtQ2hXZH";
 const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || "";
 const REDIRECT_URI =
   process.env.CAFE24_REDIRECT_URI ||
   "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback";
 const API_VERSION = process.env.CAFE24_API_VERSION || "2026-12-01";
+const OAUTH_SCOPE =
+  process.env.CAFE24_OAUTH_SCOPE || "mall.read_application,mall.write_application,mall.read_design,mall.write_design";
 
 const DATA_DIR = process.env.DATA_DIR || "/tmp/reelbox-data";
 const TOKENS_FILE = path.join(DATA_DIR, "tokens.json");
@@ -72,7 +74,6 @@ function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// 부분 HTML 마크업 내 이미지 경로(src / data-src) 또는 HTML 조각 반영
 function processSectionHtml({ html, markup, oldSrc, newSrc, alt }) {
   const safeNew = String(newSrc || "").trim();
   const safeOld = String(oldSrc || "").trim();
@@ -80,7 +81,9 @@ function processSectionHtml({ html, markup, oldSrc, newSrc, alt }) {
 
   if (!rawHtml) {
     if (!safeNew) return "";
-    const altAttr = alt ? `\n  alt="${String(alt).replace(/"/g, "&quot;")}"` : `\n  alt="수정 대상 이미지"`;
+    const altAttr = alt
+      ? `\n  alt="${String(alt).replace(/"/g, "&quot;")}"`
+      : `\n  alt="수정 대상 이미지"`;
     return `<img\n  src="${safeNew}"\n  data-src="${safeNew}"${altAttr}\n>`;
   }
 
@@ -162,7 +165,6 @@ async function saveConsentSession(mallId, tokenData, existingRecord = null) {
   return map[mallId];
 }
 
-// 동의 후 관리자 인증 세션을 유지하며 만료 시 refresh_token으로 자동 갱신
 async function ensureAdminSession(mallId) {
   const map = await readJson(TOKENS_FILE, {});
   const record = map[mallId] || null;
@@ -207,7 +209,6 @@ async function ensureAdminSession(mallId) {
   };
 }
 
-// 부분 HTML 블록 단위 저장
 async function saveMarkupSection({
   mallId,
   pageKey,
@@ -274,12 +275,32 @@ const server = http.createServer(async (req, res) => {
         apiVersion: API_VERSION,
         dataDir: DATA_DIR,
         endpoints: [
+          "/auth",
           "/auth/callback",
           "/api/auth/status",
           "/api/markup/section",
           "/api/banner/overwrite",
         ],
       });
+      return;
+    }
+
+    if (req.method === "GET" && (pathname === "/auth" || pathname === "/oauth/authorize")) {
+      const mallId = resolveMallId(parsedUrl.searchParams);
+      if (!CLIENT_ID) {
+        sendJson(res, 500, { ok: false, error: "missing_CAFE24_CLIENT_ID" });
+        return;
+      }
+      const state = Buffer.from(JSON.stringify({ mallId, ts: Date.now() })).toString("base64url");
+      const authorizeUrl = new URL(`https://${mallId}.cafe24api.com/api/v2/oauth/authorize`);
+      authorizeUrl.searchParams.set("response_type", "code");
+      authorizeUrl.searchParams.set("client_id", CLIENT_ID);
+      authorizeUrl.searchParams.set("redirect_uri", REDIRECT_URI);
+      authorizeUrl.searchParams.set("scope", OAUTH_SCOPE);
+      authorizeUrl.searchParams.set("state", state);
+
+      res.writeHead(302, { Location: authorizeUrl.toString() });
+      res.end();
       return;
     }
 
@@ -325,7 +346,10 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && pathname === "/api/markup/section") {
       const mallId = resolveMallId(parsedUrl.searchParams);
-      const pageKey = parsedUrl.searchParams.get("pageKey") || parsedUrl.searchParams.get("filePath") || "img.html";
+      const pageKey =
+        parsedUrl.searchParams.get("pageKey") ||
+        parsedUrl.searchParams.get("filePath") ||
+        "img.html";
       const sectionId = parsedUrl.searchParams.get("sectionId");
       const store = await readJson(SECTIONS_FILE, {});
       const pageObj = store?.[mallId]?.pages?.[pageKey] || { pageKey, sections: {} };

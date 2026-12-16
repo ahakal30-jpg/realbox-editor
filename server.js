@@ -1,3 +1,79 @@
+const express = require("express");
+const multer = require("multer");
+const fs = require("fs");
+const path = require("path");
+
+const app = express();
+const PORT = process.env.PORT || 8080;
+const PUBLIC_BASE_URL = (
+  process.env.PUBLIC_BASE_URL ||
+  "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app"
+).replace(/\/+$/, "");
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin || "";
+  const allowedOrigins = new Set([
+    "https://api.d-j.co.kr"
+  ]);
+  const isAllowed =
+    allowedOrigins.has(origin) ||
+    /^https:\/\/[a-z0-9-]+\.cafe24\.com$/i.test(origin);
+
+  if (isAllowed) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
+
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-mall-id, x-group-id");
+
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+
+  next();
+});
+
+app.use(express.json({ limit: "15mb" }));
+app.use(express.urlencoded({ extended: true }));
+
+const DATA_ROOT = path.join(__dirname, "data");
+const UPLOAD_ROOT = path.join(__dirname, "uploads");
+fs.mkdirSync(DATA_ROOT, { recursive: true });
+fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+
+function sanitizeSegment(value, fallback = "default") {
+  const cleaned = String(value || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned || fallback;
+}
+
+function sendUploadedFile(res, segments) {
+  const safeSegments = segments
+    .map((seg) => sanitizeSegment(decodeURIComponent(seg || ""), ""))
+    .filter(Boolean);
+
+  if (safeSegments.length < 2) {
+    return res.status(404).json({ ok: false, error: "File not found" });
+  }
+
+  const rootResolved = path.resolve(UPLOAD_ROOT);
+  const fullPath = path.resolve(rootResolved, ...safeSegments);
+
+  if (!fullPath.startsWith(rootResolved + path.sep)) {
+    return res.status(403).json({ ok: false, error: "Forbidden" });
+  }
+
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    return res.status(404).json({ ok: false, error: "File not found" });
+  }
+
+  return res.sendFile(fullPath);
+}
+
+app.use("/uploads", express.static(UPLOAD_ROOT));
+
 const storage = multer.diskStorage({
   destination(req, file, cb) {
     const mallId = sanitizeSegment(
@@ -21,6 +97,20 @@ const storage = multer.diskStorage({
     cb(null, `${Date.now()}_${base || "img"}${ext}`);
   }
 });
+
+const upload = multer({ storage });
+
+function runUploadAny(req, res, next) {
+  upload.any()(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err.message || "파일 업로드 처리 중 오류가 발생했습니다."
+      });
+    }
+    next();
+  });
+}
 
 function handleUpload(req, res) {
   const uploadedFile =
@@ -51,7 +141,70 @@ function handleUpload(req, res) {
   });
 }
 
-// /<아이디>/<폴더>/<파일명> 또는 더 깊은 하위 폴더 경로 서빙
+function getBannerStorePath(mallId, groupId) {
+  const safeMall = sanitizeSegment(mallId, "common");
+  const safeGroup = sanitizeSegment(groupId, "dbj_banner_01");
+  const mallDir = path.join(DATA_ROOT, safeMall);
+  fs.mkdirSync(mallDir, { recursive: true });
+  return path.join(mallDir, `${safeGroup}.json`);
+}
+
+app.post("/api/upload", runUploadAny, handleUpload);
+app.post("/api/upload/image", runUploadAny, handleUpload);
+
+app.post("/api/banners/save", (req, res) => {
+  const mallId = req.body?.mall_id || req.query?.mall_id;
+  const groupId = req.body?.group_id || req.query?.group_id || "dbj_banner_01";
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+
+  if (!mallId) {
+    return res.status(400).json({ ok: false, error: "mall_id가 필요합니다." });
+  }
+
+  const storePath = getBannerStorePath(mallId, groupId);
+  const record = {
+    mall_id: String(mallId),
+    group_id: String(groupId),
+    updatedAt: new Date().toISOString(),
+    items
+  };
+
+  fs.writeFileSync(storePath, JSON.stringify(record, null, 2), "utf8");
+  return res.status(200).json({ ok: true, data: record });
+});
+
+app.get("/api/banners", (req, res) => {
+  const mallId = req.query?.mall_id;
+  const groupId = req.query?.group_id || "dbj_banner_01";
+
+  if (!mallId) {
+    return res.status(400).json({ ok: false, error: "mall_id가 필요합니다." });
+  }
+
+  const storePath = getBannerStorePath(mallId, groupId);
+  if (!fs.existsSync(storePath)) {
+    return res.status(200).json({ ok: true, mall_id: String(mallId), group_id: String(groupId), items: [] });
+  }
+
+  const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+  return res.status(200).json({ ok: true, ...parsed });
+});
+
+app.get("/api/banners/:mallId/:groupId", (req, res) => {
+  const { mallId, groupId } = req.params;
+  const storePath = getBannerStorePath(mallId, groupId);
+  if (!fs.existsSync(storePath)) {
+    return res.status(200).json({ ok: true, mall_id: mallId, group_id: groupId, items: [] });
+  }
+
+  const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+  return res.status(200).json({ ok: true, ...parsed });
+});
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true });
+});
+
 app.get("/:mallId/:folder/:fileName", (req, res) => {
   return sendUploadedFile(res, [
     req.params.mallId,
@@ -67,4 +220,13 @@ app.get("/:mallId/:folder1/:folder2/:fileName", (req, res) => {
     req.params.folder2,
     req.params.fileName
   ]);
+});
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ ok: false, error: err.message || "Internal Server Error" });
+});
+
+app.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
 });

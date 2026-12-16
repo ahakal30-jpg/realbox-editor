@@ -48,7 +48,6 @@ app.use((req, res, next) => {
   return next();
 });
 
-// 루트(/) 접속 시 Cannot GET / 대신 서버 상태 반환
 app.get('/', (req, res) => {
   return res.status(200).json({
     ok: true,
@@ -155,7 +154,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
   try {
     const {
       mallId = 'ecudemo414557',
-      skinNo = '2',
+      skinNo = '0',
       filePath = 'layout/basic/main.html',
       oldSrc = '',
       newSrc = '',

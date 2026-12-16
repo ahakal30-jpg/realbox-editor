@@ -13,7 +13,7 @@ const API_VERSION = process.env.CAFE24_API_VERSION || "2026-12-01";
 
 const DATA_DIR = process.env.DATA_DIR || "/tmp/reelbox-data";
 const TOKENS_FILE = path.join(DATA_DIR, "tokens.json");
-const DRAFTS_FILE = path.join(DATA_DIR, "drafts.json");
+const SECTIONS_FILE = path.join(DATA_DIR, "markup-sections.json");
 
 process.on("uncaughtException", (err) => {
   console.error("uncaughtException:", err);
@@ -68,16 +68,41 @@ async function readBody(req) {
   });
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// 부분 HTML 마크업 내 이미지 경로(src / data-src) 또는 HTML 조각 반영
+function processSectionHtml({ html, markup, oldSrc, newSrc, alt }) {
+  const safeNew = String(newSrc || "").trim();
+  const safeOld = String(oldSrc || "").trim();
+  const rawHtml = String(html ?? markup ?? "").trim();
+
+  if (!rawHtml) {
+    if (!safeNew) return "";
+    const altAttr = alt ? `\n  alt="${String(alt).replace(/"/g, "&quot;")}"` : `\n  alt="수정 대상 이미지"`;
+    return `<img\n  src="${safeNew}"\n  data-src="${safeNew}"${altAttr}\n>`;
+  }
+
+  let next = rawHtml;
+  if (safeOld && safeNew) {
+    next = next.replace(new RegExp(escapeRegExp(safeOld), "g"), safeNew);
+  }
+  if (safeNew) {
+    next = next
+      .replace(/(<img\b[^>]*\bsrc=")([^"]*)(")/gi, `$1${safeNew}$3`)
+      .replace(/(<img\b[^>]*\bdata-src=")([^"]*)(")/gi, `$1${safeNew}$3`);
+  }
+  return next;
+}
+
 function resolveMallId(searchParams) {
   const mallIdParam = searchParams.get("mall_id");
-  if (mallIdParam && mallIdParam.trim()) {
-    return mallIdParam.trim();
-  }
+  if (mallIdParam && mallIdParam.trim()) return mallIdParam.trim();
   const issParam = searchParams.get("iss");
   if (issParam) {
     try {
-      const host = new URL(issParam).hostname;
-      return host.split(".")[0];
+      return new URL(issParam).hostname.split(".")[0];
     } catch {
       // ignore
     }
@@ -124,169 +149,104 @@ async function requestCafe24Token(mallId, paramsObj) {
   return parsed;
 }
 
-async function getTokenRecord(mallId) {
+async function saveConsentSession(mallId, tokenData, existingRecord = null) {
   const map = await readJson(TOKENS_FILE, {});
-  return map[mallId] || null;
-}
-
-async function saveTokenRecord(mallId, tokenData) {
-  const map = await readJson(TOKENS_FILE, {});
+  const nowIso = new Date().toISOString();
   map[mallId] = {
     ...tokenData,
-    updatedAt: new Date().toISOString(),
+    refresh_token: tokenData.refresh_token || existingRecord?.refresh_token || "",
+    consentedAt: existingRecord?.consentedAt || nowIso,
+    updatedAt: nowIso,
   };
   await writeJson(TOKENS_FILE, map);
   return map[mallId];
 }
 
-async function saveDraft(entry) {
-  const map = await readJson(DRAFTS_FILE, {});
-  const key = `${entry.mallId}:${entry.skinNo || "auto"}:${entry.filePath || "img.html"}`;
-  map[key] = {
-    ...entry,
-    updatedAt: new Date().toISOString(),
-  };
-  await writeJson(DRAFTS_FILE, map);
-  return map[key];
-}
-
-async function getValidAccessToken(mallId) {
-  const record = await getTokenRecord(mallId);
-  if (!record?.access_token) return null;
-
-  const expiresAt = record.expires_at ? Date.parse(record.expires_at) : 0;
-  const expiringSoon = expiresAt > 0 && expiresAt - Date.now() < 5 * 60 * 1000;
-
-  if (!expiringSoon) {
-    return record.access_token;
-  }
-
-  if (record.refresh_token) {
-    const refreshed = await requestCafe24Token(mallId, {
-      grant_type: "refresh_token",
-      refresh_token: record.refresh_token,
-    });
-    const saved = await saveTokenRecord(mallId, refreshed);
-    return saved.access_token;
-  }
-
-  return record.access_token;
-}
-
-async function resolveThemeNumbers(mallId, preferredSkinNo, accessToken) {
-  const candidates = [];
-  if (preferredSkinNo) {
-    const cleaned = String(preferredSkinNo).replace(/^skin-/, "").trim();
-    if (/^\d+$/.test(cleaned)) candidates.push(cleaned);
-  }
-
-  try {
-    const res = await fetch(`https://${mallId}.cafe24api.com/api/v2/admin/themes?shop_no=1`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "X-Cafe24-Api-Version": API_VERSION,
-        "Content-Type": "application/json",
-      },
-    });
-    const data = await res.json().catch(() => ({}));
-    const themes = Array.isArray(data?.themes) ? data.themes : [];
-    themes.sort((a, b) => Number(Boolean(b?.is_default || b?.default)) - Number(Boolean(a?.is_default || a?.default)));
-    for (const t of themes) {
-      const no = String(t?.skin_no ?? "").replace(/^skin-/, "").trim();
-      if (no && !candidates.includes(no)) candidates.push(no);
-    }
-  } catch {
-    // ignore and fallback
-  }
-
-  for (const fallbackNo of ["1", "2"]) {
-    if (!candidates.includes(fallbackNo)) candidates.push(fallbackNo);
-  }
-  return candidates;
-}
-
-function replaceImageSrcInHtml(content, newSrc, oldSrc) {
-  let next = String(content || "");
-  if (!next.trim()) {
-    return `<img src="${newSrc}" data-src="${newSrc}" alt="수정 대상 이미지">`;
-  }
-  if (oldSrc && String(oldSrc).trim()) {
-    const escaped = String(oldSrc).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    next = next.replace(new RegExp(escaped, "g"), newSrc);
-  }
-  next = next
-    .replace(/(<img\b[^>]*\bsrc=")([^"]*)(")/gi, `$1${newSrc}$3`)
-    .replace(/(<img\b[^>]*\bdata-src=")([^"]*)(")/gi, `$1${newSrc}$3`);
-  return next;
-}
-
-async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, oldSrc, newSrc, accessToken }) {
-  const targetFile = String(filePath || "img.html").replace(/^\/+/, "");
-  const themeCandidates = await resolveThemeNumbers(mallId, skinNo, accessToken);
-  let lastError = null;
-
-  for (const cleanSkinNo of themeCandidates) {
-    const pagesUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/pages?shop_no=1&path=${encodeURIComponent(
-      targetFile
-    )}`;
-
-    const getRes = await fetch(pagesUrl, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "X-Cafe24-Api-Version": API_VERSION,
-        "Content-Type": "application/json",
-      },
-    });
-
-    const getData = await getRes.json().catch(() => ({}));
-    if (!getRes.ok) {
-      lastError = new Error(`Cafe24 skin pages GET failed (${getRes.status}) on skin ${cleanSkinNo}`);
-      lastError.status = getRes.status;
-      lastError.details = getData;
-      continue;
-    }
-
-    const pageObj = Array.isArray(getData?.pages)
-      ? getData.pages[0]
-      : getData?.page || getData?.pages || {};
-    const currentContent = pageObj?.content ?? "";
-    const updatedContent = replaceImageSrcInHtml(currentContent, newSrc, oldSrc);
-
-    const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/pages`;
-    const putRes = await fetch(putUrl, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "X-Cafe24-Api-Version": API_VERSION,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        shop_no: 1,
-        request: {
-          path: targetFile,
-          content: updatedContent,
-        },
-      }),
-    });
-
-    const putData = await putRes.json().catch(() => ({}));
-    if (!putRes.ok) {
-      lastError = new Error(`Cafe24 skin pages PUT failed (${putRes.status}) on skin ${cleanSkinNo}`);
-      lastError.status = putRes.status;
-      lastError.details = putData;
-      continue;
-    }
-
+// 동의 후 관리자 인증 세션을 유지하며 만료 시 refresh_token으로 자동 갱신
+async function ensureAdminSession(mallId) {
+  const map = await readJson(TOKENS_FILE, {});
+  const record = map[mallId] || null;
+  if (!record?.access_token && !record?.refresh_token) {
     return {
-      resolvedSkinNo: cleanSkinNo,
-      updatedContent,
-      apiResponse: putData,
+      authorized: false,
+      consented: false,
+      accessToken: null,
+      expiresAt: null,
     };
   }
 
-  throw lastError || new Error("No matching Cafe24 theme page could be updated");
+  const expiresAtMs = record.expires_at ? Date.parse(record.expires_at) : 0;
+  const needsRefresh =
+    !record.access_token || (expiresAtMs > 0 && expiresAtMs - Date.now() < 5 * 60 * 1000);
+
+  if (needsRefresh && record.refresh_token) {
+    try {
+      const refreshed = await requestCafe24Token(mallId, {
+        grant_type: "refresh_token",
+        refresh_token: record.refresh_token,
+      });
+      const saved = await saveConsentSession(mallId, refreshed, record);
+      return {
+        authorized: true,
+        consented: true,
+        refreshed: true,
+        accessToken: saved.access_token,
+        expiresAt: saved.expires_at || null,
+      };
+    } catch (err) {
+      console.error("Token refresh failed:", err);
+    }
+  }
+
+  return {
+    authorized: Boolean(record.access_token),
+    consented: true,
+    refreshed: false,
+    accessToken: record.access_token || null,
+    expiresAt: record.expires_at || null,
+  };
+}
+
+// 부분 HTML 블록 단위 저장
+async function saveMarkupSection({
+  mallId,
+  pageKey,
+  sectionId,
+  imageUrl,
+  oldSrc,
+  newSrc,
+  html,
+}) {
+  const store = await readJson(SECTIONS_FILE, {});
+  const safeMall = String(mallId || "ecudemo414557").trim();
+  const safePage = String(pageKey || "img.html").trim();
+  const safeSection = String(sectionId || "default-section").trim();
+
+  if (!store[safeMall]) {
+    store[safeMall] = { mallId: safeMall, pages: {} };
+  }
+  if (!store[safeMall].pages[safePage]) {
+    store[safeMall].pages[safePage] = { pageKey: safePage, sections: {} };
+  }
+
+  const now = new Date().toISOString();
+  const sectionRecord = {
+    mallId: safeMall,
+    pageKey: safePage,
+    sectionId: safeSection,
+    imageUrl: String(imageUrl || newSrc || "").trim(),
+    oldSrc: String(oldSrc || "").trim(),
+    newSrc: String(newSrc || "").trim(),
+    html: String(html || ""),
+    updatedAt: now,
+  };
+
+  store[safeMall].pages[safePage].sections[safeSection] = sectionRecord;
+  store[safeMall].pages[safePage].updatedAt = now;
+  store[safeMall].updatedAt = now;
+
+  await writeJson(SECTIONS_FILE, store);
+  return sectionRecord;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -310,8 +270,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/") {
       sendJson(res, 200, {
         ok: true,
-        service: "reelbox-editor-server",
-        endpoints: ["/auth/callback", "/api/banner/overwrite"],
+        service: "reelbox-section-editor-server",
+        apiVersion: API_VERSION,
+        dataDir: DATA_DIR,
+        endpoints: [
+          "/auth/callback",
+          "/api/auth/status",
+          "/api/markup/section",
+          "/api/banner/overwrite",
+        ],
       });
       return;
     }
@@ -319,128 +286,127 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && pathname === "/auth/callback") {
       const mallId = resolveMallId(parsedUrl.searchParams);
       const code = parsedUrl.searchParams.get("code");
-
       if (!code) {
         sendJson(res, 400, { ok: false, error: "missing_code", mallId });
         return;
       }
 
-      try {
-        const tokenData = await requestCafe24Token(mallId, {
-          grant_type: "authorization_code",
-          code,
-          redirect_uri: REDIRECT_URI,
-        });
+      const existingMap = await readJson(TOKENS_FILE, {});
+      const tokenData = await requestCafe24Token(mallId, {
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: REDIRECT_URI,
+      });
+      const saved = await saveConsentSession(mallId, tokenData, existingMap[mallId]);
 
-        await saveTokenRecord(mallId, tokenData);
-
-        sendJson(res, 200, {
-          ok: true,
-          mallId,
-          connected: true,
-          expires_at: tokenData.expires_at,
-        });
-      } catch (err) {
-        console.error("OAuth callback failed:", err, err?.cause, err?.details);
-        sendJson(res, err.status || 500, {
-          ok: false,
-          mallId,
-          error: err.message || String(err),
-          cause: err?.cause ? String(err.cause) : undefined,
-          details: err?.details,
-        });
-      }
+      sendJson(res, 200, {
+        ok: true,
+        mallId,
+        consented: true,
+        connected: true,
+        expires_at: saved.expires_at,
+      });
       return;
     }
 
-    if (req.method === "POST" && pathname === "/api/banner/overwrite") {
-      const body = await readBody(req);
-      const {
-        mallId = "ecudemo414557",
-        skinNo = "",
-        filePath = "img.html",
-        oldSrc = "",
-        newSrc = "",
-      } = body || {};
+    if (req.method === "GET" && pathname === "/api/auth/status") {
+      const mallId = resolveMallId(parsedUrl.searchParams);
+      const session = await ensureAdminSession(mallId);
+      sendJson(res, 200, {
+        ok: true,
+        mallId,
+        consented: session.consented,
+        connected: session.authorized,
+        refreshed: Boolean(session.refreshed),
+        expires_at: session.expiresAt,
+      });
+      return;
+    }
 
-      if (!newSrc) {
-        sendJson(res, 400, { ok: false, error: "missing_newSrc" });
+    if (req.method === "GET" && pathname === "/api/markup/section") {
+      const mallId = resolveMallId(parsedUrl.searchParams);
+      const pageKey = parsedUrl.searchParams.get("pageKey") || parsedUrl.searchParams.get("filePath") || "img.html";
+      const sectionId = parsedUrl.searchParams.get("sectionId");
+      const store = await readJson(SECTIONS_FILE, {});
+      const pageObj = store?.[mallId]?.pages?.[pageKey] || { pageKey, sections: {} };
+
+      if (sectionId) {
+        sendJson(res, 200, {
+          ok: true,
+          mallId,
+          pageKey,
+          sectionId,
+          section: pageObj.sections?.[sectionId] || null,
+        });
         return;
       }
 
-      const updatedImgTag = `<img src="${newSrc}">`;
-      const updatedHtml = `<img\n  src="${newSrc}"\n  data-src="${newSrc}"\n  alt="수정 대상 이미지"\n>`;
-
-      await saveDraft({
+      sendJson(res, 200, {
+        ok: true,
         mallId,
-        skinNo,
-        filePath,
+        pageKey,
+        sections: pageObj.sections || {},
+      });
+      return;
+    }
+
+    if (
+      req.method === "POST" &&
+      (pathname === "/api/markup/section" || pathname === "/api/banner/overwrite")
+    ) {
+      const body = await readBody(req);
+      const {
+        mallId = "ecudemo414557",
+        pageKey = "",
+        filePath = "img.html",
+        sectionId = "default-section",
+        imageUrl = "",
+        oldSrc = "",
+        newSrc = "",
+        html = "",
+        markup = "",
+        alt = "",
+      } = body || {};
+
+      const resolvedSrc = String(newSrc || imageUrl || "").trim();
+      const updatedHtml = processSectionHtml({
+        html,
+        markup,
         oldSrc,
-        newSrc,
-        updatedImgTag,
-        updatedHtml,
+        newSrc: resolvedSrc,
+        alt,
       });
 
-      try {
-        const accessToken = await getValidAccessToken(mallId);
-        if (!accessToken) {
-          sendJson(res, 200, {
-            ok: true,
-            saved: true,
-            accountApplied: false,
-            mallId,
-            skinNo,
-            filePath,
-            oldSrc,
-            newSrc,
-            registeredImageUrl: newSrc,
-            updatedImgTag,
-            updatedHtml,
-            message:
-              "서버에 저장 완료. 카페24 계정 스킨 반영을 위해 /auth/callback 토큰을 한 번 더 연결하세요.",
-          });
-          return;
-        }
-
-        const skinResult = await overwriteCafe24SkinFile({
-          mallId,
-          skinNo,
-          filePath,
-          oldSrc,
-          newSrc,
-          accessToken,
-        });
-
-        sendJson(res, 200, {
-          ok: true,
-          saved: true,
-          accountApplied: true,
-          mallId,
-          skinNo,
-          resolvedSkinNo: skinResult.resolvedSkinNo,
-          filePath,
-          oldSrc,
-          newSrc,
-          registeredImageUrl: newSrc,
-          updatedImgTag,
-          updatedHtml,
-          skinResult,
-          message: "서버 저장 및 카페24 계정 스킨 반영 완료.",
-        });
-      } catch (err) {
-        console.error("Skin overwrite failed:", err, err?.details);
-        sendJson(res, err.status || 500, {
-          ok: false,
-          saved: true,
-          accountApplied: false,
-          mallId,
-          skinNo,
-          filePath,
-          newSrc,
-          error: err.message || String(err),
-          details: err?.details,
-        });
+      if (!updatedHtml) {
+        sendJson(res, 400, { ok: false, error: "empty_section_html" });
+        return;
       }
+
+      const session = await ensureAdminSession(mallId);
+      const resolvedPageKey = String(pageKey || filePath || "img.html").trim();
+      const savedSection = await saveMarkupSection({
+        mallId,
+        pageKey: resolvedPageKey,
+        sectionId,
+        imageUrl: resolvedSrc,
+        oldSrc,
+        newSrc: resolvedSrc,
+        html: updatedHtml,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        saved: true,
+        consented: session.consented,
+        adminSessionActive: session.authorized,
+        expires_at: session.expiresAt,
+        mallId,
+        pageKey: resolvedPageKey,
+        sectionId: savedSection.sectionId,
+        imageUrl: resolvedSrc,
+        updatedHtml,
+        section: savedSection,
+      });
       return;
     }
 

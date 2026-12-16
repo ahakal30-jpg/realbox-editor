@@ -27,6 +27,26 @@ function getMallToken(mallId) {
   return "";
 }
 
+function normalizeTargetPath(rawPath, mallId = "ecudemo414557") {
+  const val = String(rawPath || "").trim();
+  if (!val) {
+    return `/${mallId}.cafe24.com/img.html`;
+  }
+  if (/^https?:\/\//i.test(val)) {
+    try {
+      const u = new URL(val);
+      return `/${u.hostname}${u.pathname}`;
+    } catch (_) {
+      return val;
+    }
+  }
+  const clean = val.replace(/^\/+/, "");
+  if (clean.includes(".cafe24.com/")) {
+    return `/${clean}`;
+  }
+  return `/${mallId}.cafe24.com/${clean}`;
+}
+
 function setCorsHeaders(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
@@ -110,140 +130,11 @@ async function exchangeCodeForToken(mallId, code) {
   return json;
 }
 
-async function cafe24Request(mallId, method, path, body) {
-  const token = getMallToken(mallId);
-  if (!token) {
-    throw new Error("카페24 access_token이 없습니다.");
-  }
-
-  const res = await fetch(`https://${mallId}.cafe24api.com/api/v2${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      "X-Cafe24-Api-Version": CAFE24_API_VERSION,
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-
-  const text = await res.text();
-  let json = {};
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch (_) {
-    json = { raw: text };
-  }
-
-  if (!res.ok) {
-    const msg =
-      (json.error && json.error.message) || json.message || `Cafe24 API HTTP ${res.status}`;
-    throw new Error(msg);
-  }
-  return json;
-}
-
-function escapeRegExp(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function normalizeHtml(raw) {
   return String(raw || "")
     .replace(/\\r\\n|\\n|\\r/g, "\n")
     .replace(/\\"/g, '"')
     .trim();
-}
-
-function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
-  const content = String(sourceHtml || "");
-  const cleanHtml = normalizeHtml(html);
-  if (!cleanHtml) return content;
-
-  if (sectionId) {
-    const dataSectionRe = new RegExp(
-      `(<[^>]*data-section-id=["']${escapeRegExp(sectionId)}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
-      "i"
-    );
-    if (dataSectionRe.test(content)) {
-      return content.replace(dataSectionRe, `$1\n${cleanHtml}\n$2`);
-    }
-
-    const idSectionRe = new RegExp(
-      `(<[^>]*\\bid=["']${escapeRegExp(sectionId)}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
-      "i"
-    );
-    if (idSectionRe.test(content)) {
-      return content.replace(idSectionRe, `$1\n${cleanHtml}\n$2`);
-    }
-  }
-
-  if (oldSrc) {
-    const oldImgRe = new RegExp(
-      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(oldSrc)}["'][^>]*\\/?>`,
-      "gi"
-    );
-    if (oldImgRe.test(content)) {
-      return content.replace(oldImgRe, cleanHtml);
-    }
-  }
-
-  if (newSrc) {
-    const newImgRe = new RegExp(
-      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(newSrc)}["'][^>]*\\/?>`,
-      "gi"
-    );
-    if (newImgRe.test(content)) {
-      return content.replace(newImgRe, cleanHtml);
-    }
-  }
-
-  const altImgRe = /<img\b[^>]*alt=["']수정 대상 이미지["'][^>]*\/?>/i;
-  if (altImgRe.test(content)) {
-    return content.replace(altImgRe, cleanHtml);
-  }
-
-  const anyImgRe = /<img\b[^>]*\/?>/i;
-  if (anyImgRe.test(content)) {
-    return content.replace(anyImgRe, cleanHtml);
-  }
-
-  return `${content}\n${cleanHtml}`;
-}
-
-async function syncSkinFile(mallId, filePath, payload) {
-  const themesData = await cafe24Request(mallId, "GET", "/admin/themes");
-  const themes = Array.isArray(themesData.themes) ? themesData.themes : [];
-  const mainTheme =
-    themes.find((t) => t.is_default === "T" || t.default === true) || themes[0];
-
-  if (!mainTheme || !mainTheme.skin_no) {
-    throw new Error("대표 디자인 스킨(skin_no)을 찾을 수 없습니다.");
-  }
-
-  const normalizedPath = String(filePath || "img.html").replace(/^\/+/, "");
-  const fileData = await cafe24Request(
-    mallId,
-    "GET",
-    `/admin/themes/${mainTheme.skin_no}/files?filepath=${encodeURIComponent(normalizedPath)}`
-  );
-
-  const fileObj = Array.isArray(fileData.files)
-    ? fileData.files[0]
-    : fileData.file || fileData;
-  const currentContent = (fileObj && (fileObj.content ?? fileObj.source)) || "";
-  const nextContent = replaceImageMarkup(currentContent, payload);
-
-  await cafe24Request(mallId, "PUT", `/admin/themes/${mainTheme.skin_no}/files`, {
-    request: {
-      filepath: normalizedPath,
-      content: nextContent,
-    },
-  });
-
-  return {
-    skinSynced: true,
-    skinNo: mainTheme.skin_no,
-    filepath: normalizedPath,
-  };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -341,9 +232,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && pathname === "/api/markup/section") {
       const mallId = query.get("mall_id") || query.get("mallId") || "ecudemo414557";
-      const pageKey = query.get("pageKey") || query.get("filePath") || "img.html";
+      const targetPath = normalizeTargetPath(
+        query.get("targetPath") || query.get("pageKey") || query.get("filePath"),
+        mallId
+      );
       const sectionId = query.get("sectionId") || "img-section-1";
-      const key = `${mallId}:${pageKey}:${sectionId}`;
+      const key = `${mallId}:${targetPath}:${sectionId}`;
       return sendJson(res, 200, {
         ok: true,
         section: sectionsStore.get(key) || null,
@@ -353,51 +247,29 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/markup/section") {
       const body = await readBody(req);
       const mallId = body.mallId || body.mall_id || "ecudemo414557";
-      const pageKey = body.pageKey || body.filePath || "img.html";
-      const filePath = body.filePath || pageKey;
+      const targetPath = normalizeTargetPath(
+        body.targetPath || body.pageKey || body.filePath,
+        mallId
+      );
       const sectionId = body.sectionId || "img-section-1";
-      const oldSrc = body.oldSrc || "";
-      const newSrc = body.newSrc || body.imageUrl || "";
+      const newSrc = String(body.newSrc || body.imageUrl || "").trim();
       const updatedHtml = normalizeHtml(body.html);
 
-      const key = `${mallId}:${pageKey}:${sectionId}`;
-      sectionsStore.set(key, {
-        mallId,
-        pageKey,
-        sectionId,
-        imageUrl: newSrc,
-        html: updatedHtml,
-        updatedAt: new Date().toISOString(),
-      });
-
-      let skinSynced = false;
-      let skinSyncError = null;
-      let skinInfo = null;
-
-      try {
-        skinInfo = await syncSkinFile(mallId, filePath, {
-          sectionId,
-          oldSrc,
-          newSrc,
-          html: updatedHtml,
-        });
-        skinSynced = true;
-      } catch (err) {
-        skinSyncError = err && err.message ? err.message : String(err);
-      }
-
-      return sendJson(res, 200, {
+      const key = `${mallId}:${targetPath}:${sectionId}`;
+      const record = {
         ok: true,
         saved: true,
-        skinSynced,
-        skinSyncError,
-        skinInfo,
         mallId,
-        pageKey,
+        targetPath,
+        pageKey: targetPath,
         sectionId,
         imageUrl: newSrc,
         updatedHtml,
-      });
+        updatedAt: new Date().toISOString(),
+      };
+      sectionsStore.set(key, record);
+
+      return sendJson(res, 200, record);
     }
 
     return sendJson(res, 404, { ok: false, error: "Not Found" });

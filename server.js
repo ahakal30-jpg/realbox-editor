@@ -154,7 +154,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
   try {
     const {
       mallId = 'ecudemo414557',
-      skinNo = '0',
+      skinNo = '',
       filePath = 'layout/basic/main.html',
       oldSrc = '',
       newSrc = '',
@@ -223,7 +223,10 @@ app.post('/api/banner/overwrite', async (req, res) => {
       registeredImageUrl: newSrc,
       updatedImgTag: `<img src="${newSrc}">`,
       updatedHtml: nextHtml,
-      cafe24: putJson
+      cafe24: putJson,
+      message: putRes.ok
+        ? '카페24 스킨 파일 반영 완료'
+        : '카페24 스킨 API 호출 실패 — cafe24 응답과 skinNo/토큰을 확인하세요.'
     });
   } catch (err) {
     return res.status(500).json({

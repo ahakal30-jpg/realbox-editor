@@ -69,9 +69,7 @@ async function exchangeCodeForToken(mallId, code) {
     );
   }
 
-  const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString(
-    "base64"
-  );
+  const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
   const body = new URLSearchParams({
     grant_type: "authorization_code",
     code: String(code),
@@ -164,9 +162,7 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
 
   if (sectionId) {
     const dataSectionRe = new RegExp(
-      `(<[^>]*data-section-id=["']${escapeRegExp(
-        sectionId
-      )}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
+      `(<[^>]*data-section-id=["']${escapeRegExp(sectionId)}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
       "i"
     );
     if (dataSectionRe.test(content)) {
@@ -174,9 +170,7 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
     }
 
     const idSectionRe = new RegExp(
-      `(<[^>]*\\bid=["']${escapeRegExp(
-        sectionId
-      )}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
+      `(<[^>]*\\bid=["']${escapeRegExp(sectionId)}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
       "i"
     );
     if (idSectionRe.test(content)) {
@@ -186,9 +180,7 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
 
   if (oldSrc) {
     const oldImgRe = new RegExp(
-      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(
-        oldSrc
-      )}["'][^>]*\\/?>`,
+      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(oldSrc)}["'][^>]*\\/?>`,
       "gi"
     );
     if (oldImgRe.test(content)) {
@@ -198,9 +190,7 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
 
   if (newSrc) {
     const newImgRe = new RegExp(
-      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(
-        newSrc
-      )}["'][^>]*\\/?>`,
+      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(newSrc)}["'][^>]*\\/?>`,
       "gi"
     );
     if (newImgRe.test(content)) {
@@ -260,9 +250,23 @@ async function syncSkinFile(mallId, filePath, payload) {
   };
 }
 
-app.get("/", (req, res) => {
-  res.json({ ok: true, service: "cafe24-markup-editor-server" });
-});
+app.get(
+  "/",
+  asyncHandler(async (req, res) => {
+    const code = req.query.code;
+    const mallId = req.query.mall_id || req.query.state || "ecudemo414557";
+    if (code) {
+      await exchangeCodeForToken(mallId, String(code));
+      return res.send(
+        `<!doctype html><html lang="ko"><meta charset="utf-8" /><title>앱 연결 완료</title><body><h3>${mallId} 토큰 연결 완료</h3><p>에디터를 새로고침하세요.</p></body></html>`
+      );
+    }
+    const connected = Boolean(getMallToken(mallId));
+    return res.send(
+      `<!doctype html><html lang="ko"><meta charset="utf-8" /><title>리일박스 에디터 서버</title><body><h3>리일박스 에디터 서버 실행 중</h3><p>몰: ${mallId} / 토큰 연결 상태: ${connected ? "연결됨" : "미연결"}</p></body></html>`
+    );
+  })
+);
 
 app.get("/health", (req, res) => {
   res.json({ ok: true });
@@ -295,7 +299,7 @@ app.get(
     }
     await exchangeCodeForToken(mallId, String(code));
     return res.send(
-      `<h3>${mallId} 토큰 연결 완료</h3><p>이제 에디터를 확인하세요.</p>`
+      `<!doctype html><html lang="ko"><meta charset="utf-8" /><title>토큰 연결 완료</title><body><h3>${mallId} 카페24 토큰 연결 완료</h3><p>에디터 창으로 돌아가 새로고침하세요.</p></body></html>`
     );
   })
 );
@@ -304,9 +308,7 @@ app.post("/api/auth/token", (req, res) => {
   const body = req.body || {};
   const mallId = body.mallId || body.mall_id || "ecudemo414557";
   const accessToken = String(body.accessToken || body.access_token || "").trim();
-  const refreshToken = String(
-    body.refreshToken || body.refresh_token || ""
-  ).trim();
+  const refreshToken = String(body.refreshToken || body.refresh_token || "").trim();
 
   if (!accessToken) {
     return res.status(400).json({ ok: false, error: "accessToken이 필요합니다." });
@@ -334,4 +336,75 @@ app.get("/api/auth/status", (req, res) => {
 app.get("/api/markup/section", (req, res) => {
   const mallId = req.query.mall_id || req.query.mallId || "ecudemo414557";
   const pageKey = req.query.pageKey || req.query.filePath || "img.html";
-  const sectionId = req.query.sectionId
+  const sectionId = req.query.sectionId || "img-section-1";
+  const key = `${mallId}:${pageKey}:${sectionId}`;
+  res.json({
+    ok: true,
+    section: sectionsStore.get(key) || null,
+  });
+});
+
+app.post(
+  "/api/markup/section",
+  asyncHandler(async (req, res) => {
+    const body = req.body || {};
+    const mallId = body.mallId || body.mall_id || "ecudemo414557";
+    const pageKey = body.pageKey || body.filePath || "img.html";
+    const filePath = body.filePath || pageKey;
+    const sectionId = body.sectionId || "img-section-1";
+    const oldSrc = body.oldSrc || "";
+    const newSrc = body.newSrc || body.imageUrl || "";
+    const updatedHtml = normalizeHtml(body.html);
+
+    const key = `${mallId}:${pageKey}:${sectionId}`;
+    sectionsStore.set(key, {
+      mallId,
+      pageKey,
+      sectionId,
+      imageUrl: newSrc,
+      html: updatedHtml,
+      updatedAt: new Date().toISOString(),
+    });
+
+    let skinSynced = false;
+    let skinSyncError = null;
+    let skinInfo = null;
+
+    try {
+      skinInfo = await syncSkinFile(mallId, filePath, {
+        sectionId,
+        oldSrc,
+        newSrc,
+        html: updatedHtml,
+      });
+      skinSynced = true;
+    } catch (err) {
+      skinSyncError = err && err.message ? err.message : String(err);
+    }
+
+    return res.json({
+      ok: true,
+      saved: true,
+      skinSynced,
+      skinSyncError,
+      skinInfo,
+      mallId,
+      pageKey,
+      sectionId,
+      imageUrl: newSrc,
+      updatedHtml,
+    });
+  })
+);
+
+app.use((err, req, res, next) => {
+  res.status(500).json({
+    ok: false,
+    error: err && err.message ? err.message : "Internal Server Error",
+  });
+});
+
+const port = Number(process.env.PORT) || 3000;
+app.listen(port, "0.0.0.0", () => {
+  console.log(`Server listening on 0.0.0.0:${port}`);
+});

@@ -39,13 +39,22 @@ function verifyCafe24Hmac(queryObj = {}) {
 }
 
 app.use((req, res, next) => {
-  if (req.path === '/api/banner/overwrite' || req.path === '/auth/callback') {
+  if (req.path === '/' || req.path === '/api/banner/overwrite' || req.path === '/auth/callback') {
     return next();
   }
   if (req.query && req.query.hmac && !verifyCafe24Hmac(req.query)) {
     return res.status(401).send('유효하지 않은 앱 요청 서명(hmac)입니다.');
   }
   return next();
+});
+
+// 루트(/) 접속 시 Cannot GET / 대신 서버 상태 반환
+app.get('/', (req, res) => {
+  return res.status(200).json({
+    ok: true,
+    service: 'reelbox-editor-server',
+    endpoints: ['/auth/callback', '/api/banner/overwrite']
+  });
 });
 
 async function saveMallToken(mallId, tokenData) {
@@ -119,7 +128,7 @@ app.get('/auth/callback', async (req, res) => {
       expires_at: tokenJson.expires_at ? Date.parse(tokenJson.expires_at) : Date.now() + 7000 * 1000
     });
 
-    return res.json({ ok: true, mallId, tokenSaved: true });
+    return res.status(200).json({ ok: true, mallId, tokenSaved: true });
   } catch (err) {
     return res.status(500).json({ ok: false, error: String(err) });
   }

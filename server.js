@@ -27,6 +27,31 @@ function isValidMallId(mallId) {
   return typeof mallId === 'string' && /^[a-z0-9-]+$/i.test(mallId.trim());
 }
 
+function isValidCafe24Hmac(query, secret) {
+  if (!secret || !query || typeof query.hmac !== 'string' || !query.hmac.trim()) {
+    return false;
+  }
+
+  const pairs = Object.keys(query)
+    .filter((key) => key !== 'hmac')
+    .sort()
+    .map((key) => {
+      const val = Array.isArray(query[key]) ? query[key].join(',') : String(query[key]);
+      return `${key}=${val}`;
+    });
+
+  const message = pairs.join('&');
+  const expected = crypto.createHmac('sha256', secret).update(message).digest('base64');
+  const actual = String(query.hmac).trim();
+
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(actual, 'utf8');
+  if (expectedBuf.length !== actualBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
 function isSafeMediaUrl(url) {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
@@ -47,9 +72,13 @@ function isSafeFilePath(filePath) {
 }
 
 app.get('/', (req, res) => {
+  if (!isValidCafe24Hmac(req.query, CLIENT_SECRET)) {
+    return res.status(401).send('유효하지 않은 앱 요청 서명(hmac)입니다.');
+  }
+
   const mallId = String(req.query.mall_id || '').trim();
   const safeMallId = escapeHtml(mallId || '미입력');
-  res.send(`
+  return res.send(`
     <div style="font-family: sans-serif; padding: 24px;">
       <h3>리일박스 에디터 연결 확인</h3>
       <p>쇼핑몰 ID: <strong>${safeMallId}</strong></p>
@@ -64,7 +93,7 @@ app.get('/auth/start', (req, res) => {
     return res.status(400).json({ ok: false, message: '올바른 mall_id가 필요합니다.' });
   }
   if (!CLIENT_ID || !REDIRECT_URI) {
-    return res.status(500).json({ ok: false, message: '서버 환경변수(CAFE24_CLIENT_ID, CAFE24_REDIRECT_URI)를 확인하세요.' });
+    return res.status(500).json({ ok: false, message: '서버 환경변수 설정을 확인하세요.' });
   }
 
   const state = crypto.randomBytes(16).toString('hex');
@@ -86,7 +115,7 @@ app.get('/auth/callback', async (req, res) => {
   try {
     const { code, state } = req.query;
     if (!code || !state || typeof state !== 'string') {
-      return res.status(400).send('인증 파라미터(code, state)가 누락되었습니다.');
+      return res.status(400).send('인증 파라미터가 누락되었습니다.');
     }
 
     const record = authStateStore.get(state);
@@ -114,7 +143,7 @@ app.get('/auth/callback', async (req, res) => {
 
     const tokenData = await tokenRes.json();
     if (!tokenRes.ok || !tokenData.access_token) {
-      return res.status(400).json({ ok: false, message: '토큰 발급 실패', detail: tokenData });
+      return res.status(400).json({ ok: false, message: '토큰 발급에 실패했습니다.' });
     }
 
     const expiresInSec = Number(tokenData.expires_in || 7200);
@@ -128,7 +157,7 @@ app.get('/auth/callback', async (req, res) => {
     const safeMallId = escapeHtml(mallId);
     return res.send(`<h3>${safeMallId} 토큰 저장 완료</h3><p>이제 에디터로 돌아가 테스트를 진행하세요.</p>`);
   } catch (err) {
-    return res.status(500).json({ ok: false, message: '콜백 처리 중 오류 발생', error: err.message });
+    return res.status(500).json({ ok: false, message: '인증 처리 중 오류가 발생했습니다.' });
   }
 });
 

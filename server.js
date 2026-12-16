@@ -6,11 +6,66 @@ app.use(cors());
 app.use(express.json({ limit: "5mb" }));
 
 const CAFE24_API_VERSION = "2026-12-01";
+const CLIENT_ID = process.env.CAFE24_CLIENT_ID || "fDU6TYLkd6VQpPhtQ2hXZH";
+const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || "";
+const REDIRECT_URI =
+  process.env.CAFE24_REDIRECT_URI ||
+  "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback";
+
 const sectionsStore = new Map();
 const tokenStore = new Map();
 
+if (process.env.CAFE24_ACCESS_TOKEN) {
+  tokenStore.set("ecudemo414557", {
+    accessToken: process.env.CAFE24_ACCESS_TOKEN,
+    refreshToken: process.env.CAFE24_REFRESH_TOKEN || "",
+    updatedAt: new Date().toISOString(),
+  });
+}
+
 function getMallToken(mallId) {
-  return tokenStore.get(mallId) || process.env.CAFE24_ACCESS_TOKEN || "";
+  const entry = tokenStore.get(mallId);
+  return entry?.accessToken || process.env.CAFE24_ACCESS_TOKEN || "";
+}
+
+async function exchangeCodeForToken(mallId, code) {
+  const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
+  const params = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: REDIRECT_URI,
+  });
+
+  const res = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+      "X-Cafe24-Api-Version": CAFE24_API_VERSION,
+    },
+    body: params.toString(),
+  });
+
+  const text = await res.text();
+  let json = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { raw: text };
+  }
+
+  if (!res.ok || !json.access_token) {
+    throw new Error(json.error_description || json.error || `Token HTTP ${res.status}`);
+  }
+
+  tokenStore.set(mallId, {
+    accessToken: json.access_token,
+    refreshToken: json.refresh_token || "",
+    expiresAt: json.expires_at || "",
+    updatedAt: new Date().toISOString(),
+  });
+
+  return json;
 }
 
 async function cafe24Request(mallId, method, path, body) {
@@ -153,6 +208,33 @@ async function syncSkinFile(mallId, filePath, payload) {
     filepath: normalizedPath,
   };
 }
+
+app.get("/auth/start", (req, res) => {
+  const mallId = req.query.mall_id || req.query.mallId || "ecudemo414557";
+  const scope = req.query.scope || "mall.read_application,mall.write_application,mall.read_design,mall.write_design";
+  const authUrl =
+    `https://${mallId}.cafe24api.com/api/v2/oauth/authorize` +
+    `?response_type=code` +
+    `&client_id=${encodeURIComponent(CLIENT_ID)}` +
+    `&state=${encodeURIComponent(mallId)}` +
+    `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
+    `&scope=${encodeURIComponent(scope)}`;
+  res.redirect(authUrl);
+});
+
+app.get("/auth/callback", async (req, res) => {
+  try {
+    const code = req.query.code;
+    const mallId = req.query.mall_id || req.query.state || "ecudemo414557";
+    if (!code) {
+      return res.status(400).send("인증 코드(code)가 없습니다.");
+    }
+    await exchangeCodeForToken(mallId, String(code));
+    res.send(`<h3>${mallId} 카페24 토큰 연결 완료</h3><p>에디터 창으로 돌아가 새로고침하세요.</p>`);
+  } catch (err) {
+    res.status(500).send(`토큰 발급 실패: ${err.message || err}`);
+  }
+});
 
 app.get("/api/auth/status", (req, res) => {
   const mallId = req.query.mall_id || req.query.mallId || "ecudemo414557";

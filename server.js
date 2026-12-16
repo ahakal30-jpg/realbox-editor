@@ -2,7 +2,7 @@ const express = require("express");
 const cors = require("cors");
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: true }));
 app.use(express.json({ limit: "5mb" }));
 
 const CAFE24_API_VERSION = "2026-12-01";
@@ -25,16 +25,16 @@ if (process.env.CAFE24_ACCESS_TOKEN) {
 
 function getMallToken(mallId) {
   const entry = tokenStore.get(mallId);
-  return entry?.accessToken || process.env.CAFE24_ACCESS_TOKEN || "";
+  return (entry && entry.accessToken) || process.env.CAFE24_ACCESS_TOKEN || "";
 }
 
 async function exchangeCodeForToken(mallId, code) {
   const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
-  const params = new URLSearchParams({
+  const body = new URLSearchParams({
     grant_type: "authorization_code",
-    code,
+    code: String(code),
     redirect_uri: REDIRECT_URI,
-  });
+  }).toString();
 
   const res = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
     method: "POST",
@@ -43,14 +43,14 @@ async function exchangeCodeForToken(mallId, code) {
       "Content-Type": "application/x-www-form-urlencoded",
       "X-Cafe24-Api-Version": CAFE24_API_VERSION,
     },
-    body: params.toString(),
+    body,
   });
 
   const text = await res.text();
   let json = {};
   try {
     json = text ? JSON.parse(text) : {};
-  } catch {
+  } catch (_) {
     json = { raw: text };
   }
 
@@ -88,12 +88,14 @@ async function cafe24Request(mallId, method, path, body) {
   let json = {};
   try {
     json = text ? JSON.parse(text) : {};
-  } catch {
+  } catch (_) {
     json = { raw: text };
   }
 
   if (!res.ok) {
-    throw new Error(json.error?.message || json.message || `Cafe24 HTTP ${res.status}`);
+    const errMsg =
+      (json.error && json.error.message) || json.message || `Cafe24 HTTP ${res.status}`;
+    throw new Error(errMsg);
   }
   return json;
 }
@@ -110,7 +112,7 @@ function normalizeHtml(raw) {
 }
 
 function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
-  let content = String(sourceHtml || "");
+  const content = String(sourceHtml || "");
   const cleanHtml = normalizeHtml(html);
 
   if (!cleanHtml) {
@@ -170,7 +172,7 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
 
 async function syncSkinFile(mallId, filePath, payload) {
   const themesData = await cafe24Request(mallId, "GET", "/admin/themes");
-  const themes = themesData.themes || [];
+  const themes = Array.isArray(themesData.themes) ? themesData.themes : [];
   const mainTheme =
     themes.find((t) => t.is_default === "T" || t.default === true) || themes[0];
   if (!mainTheme || !mainTheme.skin_no) {
@@ -187,7 +189,8 @@ async function syncSkinFile(mallId, filePath, payload) {
   const currentFile = Array.isArray(fileData.files)
     ? fileData.files[0]
     : fileData.file || fileData;
-  const currentContent = currentFile?.content ?? currentFile?.source ?? "";
+  const currentContent =
+    (currentFile && (currentFile.content ?? currentFile.source)) || "";
   const nextContent = replaceImageMarkup(currentContent, payload);
 
   await cafe24Request(
@@ -209,9 +212,15 @@ async function syncSkinFile(mallId, filePath, payload) {
   };
 }
 
+app.get("/health", (req, res) => {
+  res.json({ ok: true });
+});
+
 app.get("/auth/start", (req, res) => {
   const mallId = req.query.mall_id || req.query.mallId || "ecudemo414557";
-  const scope = req.query.scope || "mall.read_application,mall.write_application,mall.read_design,mall.write_design";
+  const scope =
+    req.query.scope ||
+    "mall.read_application,mall.write_application,mall.read_design,mall.write_design";
   const authUrl =
     `https://${mallId}.cafe24api.com/api/v2/oauth/authorize` +
     `?response_type=code` +
@@ -230,9 +239,11 @@ app.get("/auth/callback", async (req, res) => {
       return res.status(400).send("인증 코드(code)가 없습니다.");
     }
     await exchangeCodeForToken(mallId, String(code));
-    res.send(`<h3>${mallId} 카페24 토큰 연결 완료</h3><p>에디터 창으로 돌아가 새로고침하세요.</p>`);
+    res.send(
+      `<h3>${mallId} 카페24 토큰 연결 완료</h3><p>에디터 창으로 돌아가 새로고침하세요.</p>`
+    );
   } catch (err) {
-    res.status(500).send(`토큰 발급 실패: ${err.message || err}`);
+    res.status(500).send(`토큰 발급 실패: ${err && err.message ? err.message : String(err)}`);
   }
 });
 
@@ -258,13 +269,14 @@ app.get("/api/markup/section", (req, res) => {
 });
 
 app.post("/api/markup/section", async (req, res) => {
-  const mallId = req.body.mallId || req.body.mall_id || "ecudemo414557";
-  const pageKey = req.body.pageKey || req.body.filePath || "img.html";
-  const filePath = req.body.filePath || pageKey;
-  const sectionId = req.body.sectionId || "img-section-1";
-  const oldSrc = req.body.oldSrc || "";
-  const newSrc = req.body.newSrc || req.body.imageUrl || "";
-  const updatedHtml = normalizeHtml(req.body.html);
+  const body = req.body || {};
+  const mallId = body.mallId || body.mall_id || "ecudemo414557";
+  const pageKey = body.pageKey || body.filePath || "img.html";
+  const filePath = body.filePath || pageKey;
+  const sectionId = body.sectionId || "img-section-1";
+  const oldSrc = body.oldSrc || "";
+  const newSrc = body.newSrc || body.imageUrl || "";
+  const updatedHtml = normalizeHtml(body.html);
 
   const key = `${mallId}:${pageKey}:${sectionId}`;
   const record = {
@@ -307,7 +319,7 @@ app.post("/api/markup/section", async (req, res) => {
   });
 });
 
-const port = process.env.PORT || 3000;
+const port = Number(process.env.PORT) || 3000;
 app.listen(port, () => {
   console.log(`Server listening on ${port}`);
 });

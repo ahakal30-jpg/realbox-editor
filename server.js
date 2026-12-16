@@ -185,11 +185,11 @@ async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, acces
   const cleanSkinNo = String(skinNo || "skin-skin1").replace(/^skin-/, "");
   const targetFile = filePath || "img.html";
 
-  const getUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/files?file_path=${encodeURIComponent(
+  const pagesUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/pages?shop_no=1&path=${encodeURIComponent(
     targetFile
   )}`;
 
-  const getRes = await fetch(getUrl, {
+  const getRes = await fetch(pagesUrl, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -200,20 +200,23 @@ async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, acces
 
   const getData = await getRes.json().catch(() => ({}));
   if (!getRes.ok) {
-    const err = new Error(`Cafe24 skin GET failed (${getRes.status})`);
+    const err = new Error(`Cafe24 skin pages GET failed (${getRes.status})`);
     err.status = getRes.status;
     err.details = getData;
     throw err;
   }
 
-  const currentContent = getData?.file?.content ?? getData?.files?.[0]?.content ?? "";
+  const pageObj = Array.isArray(getData?.pages)
+    ? getData.pages[0]
+    : getData?.page || getData?.pages || {};
+  const currentContent = pageObj?.content ?? "";
   const updatedContent = currentContent
     ? currentContent
         .replace(/(<img\b[^>]*\bsrc=")([^"]*)(")/gi, `$1${newSrc}$3`)
         .replace(/(<img\b[^>]*\bdata-src=")([^"]*)(")/gi, `$1${newSrc}$3`)
     : `<img src="${newSrc}" data-src="${newSrc}" alt="수정 대상 이미지">`;
 
-  const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/files`;
+  const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/pages`;
   const putRes = await fetch(putUrl, {
     method: "PUT",
     headers: {
@@ -224,7 +227,7 @@ async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, acces
     body: JSON.stringify({
       shop_no: 1,
       request: {
-        file_path: targetFile,
+        path: targetFile,
         content: updatedContent,
       },
     }),
@@ -232,7 +235,7 @@ async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, acces
 
   const putData = await putRes.json().catch(() => ({}));
   if (!putRes.ok) {
-    const err = new Error(`Cafe24 skin PUT failed (${putRes.status})`);
+    const err = new Error(`Cafe24 skin pages PUT failed (${putRes.status})`);
     err.status = putRes.status;
     err.details = putData;
     throw err;

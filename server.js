@@ -187,19 +187,20 @@ app.post('/api/banner/overwrite', async (req, res) => {
     const {
       mallId = 'ecudemo414557',
       skinNo = 'skin-skin1',
-      filePath = 'layout/basic/main.html',
+      filePath = 'editor.html',
       oldSrc = '',
       newSrc = '',
       currentHtml = '',
       updatedHtml = ''
     } = req.body || {};
 
+    const cleanFilePath = String(filePath || 'editor.html').trim() || 'editor.html';
     const nextHtml = updatedHtml || overwriteImageTagHtml(currentHtml, oldSrc, newSrc);
-    const storeKey = `${mallId}:${skinNo}:${filePath}`;
+    const storeKey = `${mallId}:${skinNo}:${cleanFilePath}`;
     savedBannerStore.set(storeKey, {
       mallId,
       skinNo,
-      filePath,
+      filePath: cleanFilePath,
       oldSrc,
       newSrc,
       imgTag: `<img src="${newSrc}">`,
@@ -216,7 +217,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
         mallId,
         skinNo,
         resolvedSkinNo: skinNo,
-        filePath,
+        filePath: cleanFilePath,
         oldSrc,
         newSrc,
         registeredImageUrl: newSrc,
@@ -237,7 +238,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
       },
       body: JSON.stringify({
         request: {
-          filename: filePath,
+          filename: cleanFilePath,
           content: nextHtml
         }
       })
@@ -252,7 +253,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
       mallId,
       skinNo: resolvedSkinNo,
       resolvedSkinNo,
-      filePath,
+      filePath: cleanFilePath,
       oldSrc,
       newSrc,
       registeredImageUrl: newSrc,
@@ -261,7 +262,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
       cafe24: putJson,
       message: putRes.ok
         ? '카페24 대표디자인 스킨 파일 반영 완료'
-        : '카페24 스킨 API 호출 실패 — cafe24 응답과 토큰/권한을 확인하세요.'
+        : '카페24 스킨 API 호출 실패 — filePath(대상 파일 경로), cafe24 응답, 토큰/권한을 확인하세요.'
     });
   } catch (err) {
     return res.status(500).json({

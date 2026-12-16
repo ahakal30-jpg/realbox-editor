@@ -1,187 +1,160 @@
-const http = require("http");
+const express = require("express");
+const multer = require("multer");
 const fs = require("fs");
 const path = require("path");
-const { URL } = require("url");
 
-const PORT = Number(process.env.PORT) || 3000;
-const HOST = "0.0.0.0";
-const TOKEN_FILE = path.join(__dirname, "tokens.json");
+const app = express();
+const PORT = process.env.PORT || 3000;
+const PUBLIC_BASE_URL =
+  process.env.PUBLIC_BASE_URL ||
+  "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app";
 
-function readTokens() {
-  if (!fs.existsSync(TOKEN_FILE)) return {};
-  try {
-    return JSON.parse(fs.readFileSync(TOKEN_FILE, "utf8"));
-  } catch (_) {
-    return {};
-  }
-}
+// 1. 최상단 CORS 미들웨어 (멀티몰 *.cafe24.com 및 스킨매니저 출처 허용)
+app.use((req, res, next) => {
+  const origin = req.headers.origin || "";
+  const allowedOrigins = new Set([
+    "https://api.d-j.co.kr"
+  ]);
+  const isAllowed =
+    allowedOrigins.has(origin) ||
+    /^https:\/\/[a-z0-9-]+\.cafe24\.com$/i.test(origin);
 
-function writeTokens(data) {
-  fs.writeFileSync(TOKEN_FILE, JSON.stringify(data, null, 2), "utf8");
-}
-
-function sendJson(res, status, payload) {
-  res.writeHead(status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type"
-  });
-  res.end(JSON.stringify(payload));
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
-}
-
-function extractMallId(urlObj, stateStr) {
-  const fromQuery = urlObj.searchParams.get("mall_id");
-  if (fromQuery) return fromQuery;
-  if (stateStr) {
-    try {
-      const parsed = JSON.parse(Buffer.from(stateStr, "base64").toString("utf8"));
-      if (parsed && parsed.mall_id) return String(parsed.mall_id);
-    } catch (_) {}
-  }
-  return "ecudemo414557";
-}
-
-async function exchangeCafe24Token(mallId, params) {
-  const clientId = process.env.CAFE24_CLIENT_ID || "fDU6TYLkd6VQpPhtQ2hXZH";
-  const clientSecret = process.env.CAFE24_CLIENT_SECRET || "";
-  if (!clientSecret) {
-    return { ok: false, message: "CAFE24_CLIENT_SECRET 환경변수가 설정되지 않았습니다." };
+  if (isAllowed) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
   }
 
-  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const tokenEndpoint = `https://${mallId}.cafe24api.com/api/v2/oauth/token`;
-  const formBody = new URLSearchParams(params).toString();
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
 
-  const resp = await fetch(tokenEndpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${basicAuth}`,
-      "Content-Type": "application/x-www-form-urlencoded"
-    },
-    body: formBody
-  });
-
-  const body = await resp.json().catch(() => ({}));
-  if (!resp.ok || !body.access_token) {
-    return { ok: false, status: resp.status, error: body };
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
   }
 
-  const store = readTokens();
-  const prev = store[mallId] || {};
-  store[mallId] = {
-    access_token: body.access_token,
-    refresh_token: body.refresh_token || prev.refresh_token || "",
-    expires_at: body.expires_at || null,
-    refresh_token_expires_at: body.refresh_token_expires_at || null,
-    scopes: body.scopes || prev.scopes || [],
-    updatedAt: Date.now()
-  };
-  writeTokens(store);
+  next();
+});
 
-  return {
-    ok: true,
-    mall_id: mallId,
-    expires_at: store[mallId].expires_at,
-    refresh_token_expires_at: store[mallId].refresh_token_expires_at,
-    scopes: store[mallId].scopes
-  };
+app.use(express.json({ limit: "15mb" }));
+app.use(express.urlencoded({ extended: true }));
+
+const DATA_ROOT = path.join(__dirname, "data");
+const UPLOAD_ROOT = path.join(__dirname, "uploads");
+fs.mkdirSync(DATA_ROOT, { recursive: true });
+fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+
+app.use("/uploads", express.static(UPLOAD_ROOT));
+
+function sanitizeSegment(value, fallback = "default") {
+  const cleaned = String(value || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "");
+  return cleaned || fallback;
 }
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const urlObj = new URL(req.url || "/", `http://${req.headers.host || `localhost:${PORT}`}`);
-    const pathname = urlObj.pathname;
-
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type"
-      });
-      return res.end();
-    }
-
-    if (pathname === "/health" || pathname === "/") {
-      return sendJson(res, 200, { ok: true, service: "realbox-auth-connector" });
-    }
-
-    if (pathname === "/auth/callback") {
-      const code = urlObj.searchParams.get("code") || "";
-      const state = urlObj.searchParams.get("state") || "";
-      const mallId = extractMallId(urlObj, state);
-
-      if (!code) {
-        return sendJson(res, 200, {
-          ok: true,
-          mall_id: mallId,
-          connected: false,
-          message: "callback ready (waiting for code)"
-        });
-      }
-
-      const redirectUri =
-        process.env.CAFE24_REDIRECT_URI ||
-        "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback";
-
-      const result = await exchangeCafe24Token(mallId, {
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: redirectUri
-      });
-      return sendJson(res, 200, result);
-    }
-
-    if (req.method === "POST" && pathname === "/auth/refresh") {
-      const body = JSON.parse((await readBody(req)) || "{}");
-      const mallId = body.mall_id || "ecudemo414557";
-      const store = readTokens();
-      const refreshToken = body.refresh_token || (store[mallId] && store[mallId].refresh_token);
-
-      if (!refreshToken) {
-        return sendJson(res, 400, { ok: false, message: "저장된 refresh_token이 없습니다." });
-      }
-
-      const result = await exchangeCafe24Token(mallId, {
-        grant_type: "refresh_token",
-        refresh_token: refreshToken
-      });
-      return sendJson(res, 200, result);
-    }
-
-    if (req.method === "GET" && pathname === "/api/token-status") {
-      const mallId = urlObj.searchParams.get("mall_id") || "ecudemo414557";
-      const store = readTokens();
-      const info = store[mallId];
-      return sendJson(res, 200, {
-        ok: true,
-        mall_id: mallId,
-        has_secret: Boolean(process.env.CAFE24_CLIENT_SECRET),
-        connected: Boolean(info && info.access_token),
-        expires_at: info ? info.expires_at : null,
-        refresh_token_expires_at: info ? info.refresh_token_expires_at : null
-      });
-    }
-
-    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Not Found");
-  } catch (err) {
-    console.error("Auth connector error:", err);
-    if (!res.headersSent) {
-      sendJson(res, 500, { ok: false, message: err.message });
-    }
+const storage = multer.diskStorage({
+  destination(req, file, cb) {
+    const mallId = sanitizeSegment(req.body?.mall_id || req.query?.mall_id, "common");
+    const groupId = sanitizeSegment(req.body?.group_id || req.query?.group_id, "default");
+    const destDir = path.join(UPLOAD_ROOT, mallId, groupId);
+    fs.mkdirSync(destDir, { recursive: true });
+    cb(null, destDir);
+  },
+  filename(req, file, cb) {
+    const ext = path.extname(file.originalname || "").toLowerCase() || ".png";
+    const base = path
+      .basename(file.originalname || "image", ext)
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 40);
+    cb(null, `${Date.now()}_${base || "img"}${ext}`);
   }
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`Auth connector listening on ${HOST}:${PORT}`);
+const upload = multer({ storage });
+
+function getBannerStorePath(mallId, groupId) {
+  const safeMall = sanitizeSegment(mallId, "common");
+  const safeGroup = sanitizeSegment(groupId, "dbj_banner_01");
+  const mallDir = path.join(DATA_ROOT, safeMall);
+  fs.mkdirSync(mallDir, { recursive: true });
+  return path.join(mallDir, `${safeGroup}.json`);
+}
+
+function handleUpload(req, res) {
+  const file = req.file;
+  if (!file) {
+    return res.status(400).json({ ok: false, error: "업로드할 파일이 없습니다." });
+  }
+
+  const mallId = sanitizeSegment(req.body?.mall_id || req.query?.mall_id, "common");
+  const groupId = sanitizeSegment(req.body?.group_id || req.query?.group_id, "default");
+  const fileUrl = `${PUBLIC_BASE_URL}/uploads/${mallId}/${groupId}/${file.filename}`;
+
+  return res.status(200).json({
+    ok: true,
+    url: fileUrl,
+    imageUrl: fileUrl,
+    fileName: file.filename,
+    mall_id: mallId,
+    group_id: groupId
+  });
+}
+
+app.post("/api/upload", upload.single("file"), handleUpload);
+app.post("/api/upload/image", upload.single("image"), handleUpload);
+
+app.post("/api/banners/save", (req, res) => {
+  const mallId = req.body?.mall_id || req.query?.mall_id;
+  const groupId = req.body?.group_id || req.query?.group_id || "dbj_banner_01";
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+
+  if (!mallId) {
+    return res.status(400).json({ ok: false, error: "mall_id가 필요합니다." });
+  }
+
+  const storePath = getBannerStorePath(mallId, groupId);
+  const record = {
+    mall_id: String(mallId),
+    group_id: String(groupId),
+    updatedAt: new Date().toISOString(),
+    items
+  };
+
+  fs.writeFileSync(storePath, JSON.stringify(record, null, 2), "utf8");
+  return res.status(200).json({ ok: true, data: record });
+});
+
+app.get("/api/banners", (req, res) => {
+  const mallId = req.query?.mall_id;
+  const groupId = req.query?.group_id || "dbj_banner_01";
+
+  if (!mallId) {
+    return res.status(400).json({ ok: false, error: "mall_id가 필요합니다." });
+  }
+
+  const storePath = getBannerStorePath(mallId, groupId);
+  if (!fs.existsSync(storePath)) {
+    return res.status(200).json({ ok: true, mall_id: String(mallId), group_id: String(groupId), items: [] });
+  }
+
+  const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+  return res.status(200).json({ ok: true, ...parsed });
+});
+
+app.get("/api/banners/:mallId/:groupId", (req, res) => {
+  const { mallId, groupId } = req.params;
+  const storePath = getBannerStorePath(mallId, groupId);
+  if (!fs.existsSync(storePath)) {
+    return res.status(200).json({ ok: true, mall_id: mallId, group_id: groupId, items: [] });
+  }
+
+  const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+  return res.status(200).json({ ok: true, ...parsed });
+});
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true });
+});
+
+app.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
 });

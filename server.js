@@ -1,7 +1,7 @@
-import http from "node:http";
-import fs from "node:fs/promises";
-import path from "node:path";
-import { URL } from "node:url";
+const http = require("node:http");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { URL } = require("node:url");
 
 const PORT = Number(process.env.PORT || 3000);
 const CLIENT_ID = process.env.CAFE24_CLIENT_ID || "";
@@ -196,3 +196,213 @@ async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, acces
       "X-Cafe24-Api-Version": API_VERSION,
       "Content-Type": "application/json",
     },
+  });
+
+  const getData = await getRes.json().catch(() => ({}));
+  if (!getRes.ok) {
+    const err = new Error(`Cafe24 skin GET failed (${getRes.status})`);
+    err.status = getRes.status;
+    err.details = getData;
+    throw err;
+  }
+
+  const currentContent = getData?.file?.content ?? getData?.files?.[0]?.content ?? "";
+  const updatedContent = currentContent
+    ? currentContent
+        .replace(/(<img\b[^>]*\bsrc=")([^"]*)(")/gi, `$1${newSrc}$3`)
+        .replace(/(<img\b[^>]*\bdata-src=")([^"]*)(")/gi, `$1${newSrc}$3`)
+    : `<img src="${newSrc}" data-src="${newSrc}" alt="수정 대상 이미지">`;
+
+  const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/files`;
+  const putRes = await fetch(putUrl, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "X-Cafe24-Api-Version": API_VERSION,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      shop_no: 1,
+      request: {
+        file_path: targetFile,
+        content: updatedContent,
+      },
+    }),
+  });
+
+  const putData = await putRes.json().catch(() => ({}));
+  if (!putRes.ok) {
+    const err = new Error(`Cafe24 skin PUT failed (${putRes.status})`);
+    err.status = putRes.status;
+    err.details = putData;
+    throw err;
+  }
+
+  return { updatedContent, apiResponse: putData };
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      });
+      res.end();
+      return;
+    }
+
+    const parsedUrl = new URL(
+      req.url || "/",
+      `https://${req.headers.host || "extraordinary-enthusiasm-production-2f35bdc8.up.railway.app"}`
+    );
+    const pathname = parsedUrl.pathname;
+
+    if (req.method === "GET" && pathname === "/") {
+      sendJson(res, 200, {
+        ok: true,
+        service: "reelbox-editor-server",
+        endpoints: ["/auth/callback", "/api/banner/overwrite"],
+      });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/auth/callback") {
+      const mallId = resolveMallId(parsedUrl.searchParams);
+      const code = parsedUrl.searchParams.get("code");
+
+      if (!code) {
+        sendJson(res, 400, { ok: false, error: "missing_code", mallId });
+        return;
+      }
+
+      try {
+        const tokenData = await requestCafe24Token(mallId, {
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: REDIRECT_URI,
+        });
+
+        await saveTokenRecord(mallId, tokenData);
+
+        sendJson(res, 200, {
+          ok: true,
+          mallId,
+          connected: true,
+          expires_at: tokenData.expires_at,
+        });
+      } catch (err) {
+        console.error("OAuth callback failed:", err, err?.cause, err?.details);
+        sendJson(res, err.status || 500, {
+          ok: false,
+          mallId,
+          error: err.message || String(err),
+          cause: err?.cause ? String(err.cause) : undefined,
+          details: err?.details,
+        });
+      }
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/banner/overwrite") {
+      const body = await readBody(req);
+      const {
+        mallId = "ecudemo414557",
+        skinNo = "skin-skin1",
+        filePath = "img.html",
+        oldSrc = "",
+        newSrc = "",
+      } = body || {};
+
+      if (!newSrc) {
+        sendJson(res, 400, { ok: false, error: "missing_newSrc" });
+        return;
+      }
+
+      const updatedImgTag = `<img src="${newSrc}">`;
+      const updatedHtml = `<img\n  src="${newSrc}"\n  data-src="${newSrc}"\n  alt="수정 대상 이미지"\n>`;
+
+      await saveDraft({
+        mallId,
+        skinNo,
+        filePath,
+        oldSrc,
+        newSrc,
+        updatedImgTag,
+        updatedHtml,
+      });
+
+      try {
+        const accessToken = await getValidAccessToken(mallId);
+        if (!accessToken) {
+          sendJson(res, 200, {
+            ok: true,
+            saved: true,
+            accountApplied: false,
+            mallId,
+            skinNo,
+            resolvedSkinNo: skinNo,
+            filePath,
+            oldSrc,
+            newSrc,
+            registeredImageUrl: newSrc,
+            updatedImgTag,
+            updatedHtml,
+            message:
+              "서버에 저장 완료. 카페24 계정 스킨 반영을 위해 /auth/callback 토큰을 연결하세요.",
+          });
+          return;
+        }
+
+        const skinResult = await overwriteCafe24SkinFile({
+          mallId,
+          skinNo,
+          filePath,
+          newSrc,
+          accessToken,
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          saved: true,
+          accountApplied: true,
+          mallId,
+          skinNo,
+          resolvedSkinNo: skinNo,
+          filePath,
+          oldSrc,
+          newSrc,
+          registeredImageUrl: newSrc,
+          updatedImgTag,
+          updatedHtml,
+          skinResult,
+          message: "서버 저장 및 카페24 계정 스킨 반영 완료.",
+        });
+      } catch (err) {
+        console.error("Skin overwrite failed:", err, err?.details);
+        sendJson(res, err.status || 500, {
+          ok: false,
+          saved: true,
+          accountApplied: false,
+          mallId,
+          skinNo,
+          filePath,
+          newSrc,
+          error: err.message || String(err),
+          details: err?.details,
+        });
+      }
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: "not_found", path: pathname });
+  } catch (err) {
+    console.error("Unhandled request error:", err);
+    sendJson(res, 500, { ok: false, error: err.message || String(err) });
+  }
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Server listening on http://0.0.0.0:${PORT}`);
+});

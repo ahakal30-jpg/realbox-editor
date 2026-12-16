@@ -150,11 +150,43 @@ function overwriteImageTagHtml(html, oldSrc, newSrc) {
   return html;
 }
 
+async function resolveDefaultSkinNo(mallId, token, providedSkinNo) {
+  const cleanNo = String(providedSkinNo || '').trim();
+  const isNumericSkinNo = /^\d+$/.test(cleanNo);
+  if (isNumericSkinNo) return cleanNo;
+
+  try {
+    const res = await fetch(`https://${mallId}.cafe24api.com/api/v2/admin/themes`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-Cafe24-Api-Version': '2026-12-01'
+      }
+    });
+    const json = await res.json().catch(() => ({}));
+    const themes = Array.isArray(json.themes) ? json.themes : [];
+    const defaultTheme =
+      themes.find((t) => t && (t.is_default === true || t.default === true)) ||
+      themes.find((t) => t && (String(t.skin_code || '').includes('skin1') || String(t.theme_name || '').toLowerCase().includes('island'))) ||
+      themes[0];
+
+    if (defaultTheme) {
+      const foundId = defaultTheme.skin_no || defaultTheme.skinNo || defaultTheme.theme_id;
+      if (foundId !== undefined && foundId !== null && String(foundId).trim() !== '') {
+        return String(foundId).trim();
+      }
+    }
+  } catch (_) {}
+
+  return cleanNo || 'skin-skin1';
+}
+
 app.post('/api/banner/overwrite', async (req, res) => {
   try {
     const {
       mallId = 'ecudemo414557',
-      skinNo = '',
+      skinNo = 'skin-skin1',
       filePath = 'layout/basic/main.html',
       oldSrc = '',
       newSrc = '',
@@ -183,6 +215,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
         accountApplied: false,
         mallId,
         skinNo,
+        resolvedSkinNo: skinNo,
         filePath,
         oldSrc,
         newSrc,
@@ -193,7 +226,8 @@ app.post('/api/banner/overwrite', async (req, res) => {
       });
     }
 
-    const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${skinNo}/files`;
+    const resolvedSkinNo = await resolveDefaultSkinNo(mallId, token, skinNo);
+    const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${resolvedSkinNo}/files`;
     const putRes = await fetch(putUrl, {
       method: 'PUT',
       headers: {
@@ -216,7 +250,8 @@ app.post('/api/banner/overwrite', async (req, res) => {
       accountApplied: putRes.ok,
       skinApplied: putRes.ok,
       mallId,
-      skinNo,
+      skinNo: resolvedSkinNo,
+      resolvedSkinNo,
       filePath,
       oldSrc,
       newSrc,
@@ -225,8 +260,8 @@ app.post('/api/banner/overwrite', async (req, res) => {
       updatedHtml: nextHtml,
       cafe24: putJson,
       message: putRes.ok
-        ? '카페24 스킨 파일 반영 완료'
-        : '카페24 스킨 API 호출 실패 — cafe24 응답과 skinNo/토큰을 확인하세요.'
+        ? '카페24 대표디자인 스킨 파일 반영 완료'
+        : '카페24 스킨 API 호출 실패 — cafe24 응답과 토큰/권한을 확인하세요.'
     });
   } catch (err) {
     return res.status(500).json({

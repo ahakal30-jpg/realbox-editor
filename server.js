@@ -61,10 +61,28 @@ function makeRandomFileName(originalName, mimeType) {
 
   const now = new Date(Date.now() + 9 * 60 * 60 * 1000);
   const ts =
-    `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, "0")}${String( now.getUTCDate() ).padStart(2, "0")}_` + `${String(now.getUTCHours()).padStart(2, "0")}${String( now.getUTCMinutes() ).padStart(2, "0")}${String(now.getUTCSeconds()).padStart(2, "0")}`;
-  const rand = crypto.randomBytes(3).toString("hex");
+    `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, "0")}${String(
+      now.getUTCDate()
+    ).padStart(2, "0")}_` +
+    `${String(now.getUTCHours()).padStart(2, "0")}${String(
+      now.getUTCMinutes()
+    ).padStart(2, "0")}${String(now.getUTCSeconds()).padStart(2, "0")}`; const rand = crypto.randomBytes(3).toString("hex");  return `img_${ts}_${rand}${ext}`;
+}
 
-  return `img_${ts}_${rand}${ext}`; }  async function uploadToWebUpload({ mallId, fileName, mimeType, buffer, adminCookieOverride }) { const imageUrl = `${UPLOAD_DIR}/${fileName}`; const uploadUrl = process.env.CAFE24_UPLOAD_URL \vert{}\vert{} `https://${mallId}.cafe24.com/disp/admin/ecfileupload/upload`;
+function buildMultipartBody({ fields, fileFieldName, fileName, mimeType, fileBuffer }) {
+  const boundary = "----Cafe24UploadBoundary" + crypto.randomBytes(8).toString("hex");
+  const chunks = [];
+
+  for (const [k, v] of Object.entries(fields || {})) {
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\n` + `Content-Disposition: form-data; name="${k}"\r\n\r\n` +
+          `${String(v)}\r\n`, "utf8" ) ); }  chunks.push( Buffer.from( `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${fileFieldName}"; filename="${fileName}"\r\n` +
+        `Content-Type: ${mimeType \vert{}\vert{} "application/octet-stream"}\r\n\r\n`, "utf8" ) ); chunks.push(fileBuffer); chunks.push(Buffer.from(`\r\n--${boundary}--\r\n`, "utf8"));
+
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`, bodyBuffer: Buffer.concat(chunks), }; }  function postMultipartRequest(targetUrlString, headers, bodyBuffer) { return new Promise((resolve, reject) => { const parsed = new URL(targetUrlString); const req = http.request( { hostname: parsed.hostname, port: parsed.port \vert{}\vert{} 80, path: `${parsed.pathname}${parsed.search}`, method: "POST", headers: { ...headers, "Content-Length": bodyBuffer.length, }, }, (res) => { let data = ""; res.on("data", (d) => (data += d)); res.on("end", () => resolve({ statusCode: res.statusCode \vert{}\vert{} 500, body: data })); } ); req.on("error", reject); req.write(bodyBuffer); req.end(); }); }  async function uploadToWebUpload({ mallId, fileName, mimeType, buffer, adminCookieOverride }) { const imageUrl = `${UPLOAD_DIR}/${fileName}`; const uploadUrl = process.env.CAFE24_UPLOAD_URL \vert{}\vert{} `https://${mallId}.cafe24.com/disp/admin/ecfileupload/upload`;
   const adminCookie = String(
     process.env.CAFE24_ADMIN_COOKIE || adminCookieOverride || ""
   ).trim();
@@ -80,29 +98,63 @@ function makeRandomFileName(originalName, mimeType) {
     };
   }
 
-  const form = new FormData();
-  const blob = new Blob([buffer], { type: mimeType || "application/octet-stream" });
-  form.append("upload_dir", UPLOAD_DIR);
-  form.append("directory", UPLOAD_DIR);
-  form.append("path", UPLOAD_DIR);
-  form.append("file", blob, fileName);
-  form.append("upload[]", blob, fileName);
+  const { contentType, bodyBuffer } = buildMultipartBody({
+    fields: {
+      upload_dir: UPLOAD_DIR,
+      directory: UPLOAD_DIR,
+      path: UPLOAD_DIR,
+    },
+    fileFieldName: "file",
+    fileName,
+    mimeType,
+    fileBuffer: buffer,
+  });
 
-  const res = await fetch(uploadUrl, {
-    method: "POST",
-    headers: {
+  if (typeof fetch === "function") {
+    const res = await fetch(uploadUrl, {
+      method: "POST",
+      headers: {
+        Cookie: adminCookie,
+        "Content-Type": contentType,
+        Referer: `https://${mallId}.cafe24.com/disp/admin/ecfileupload/main?type=download`, Origin: `https://${mallId}.cafe24.com`,
+        "User-Agent": "Mozilla/5.0",
+      },
+      body: bodyBuffer,
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      return {
+        uploaded: false,
+        uploadError: `업로드 요청 실패 (HTTP ${res.status}):${text.slice(0, 200)}`,
+        fileName,
+        uploadDir: UPLOAD_DIR,
+        imageUrl,
+      };
+    }
+    return {
+      uploaded: true,
+      fileName,
+      uploadDir: UPLOAD_DIR,
+      imageUrl,
+      rawResponse: text.slice(0, 200),
+    };
+  }
+
+  const fallbackRes = await postMultipartRequest(
+    uploadUrl,
+    {
       Cookie: adminCookie,
+      "Content-Type": contentType,
       Referer: `https://${mallId}.cafe24.com/disp/admin/ecfileupload/main?type=download`, Origin: `https://${mallId}.cafe24.com`,
       "User-Agent": "Mozilla/5.0",
     },
-    body: form,
-  });
+    bodyBuffer
+  );
 
-  const text = await res.text();
-  if (!res.ok) {
+  if (fallbackRes.statusCode < 200 || fallbackRes.statusCode >= 300) {
     return {
       uploaded: false,
-      uploadError: `업로드 요청 실패 (HTTP ${res.status}):${text.slice(0, 200)}`,
+      uploadError: `업로드 요청 실패 (HTTP ${fallbackRes.statusCode}):${fallbackRes.body.slice(0, 200)}`,
       fileName,
       uploadDir: UPLOAD_DIR,
       imageUrl,
@@ -114,7 +166,7 @@ function makeRandomFileName(originalName, mimeType) {
     fileName,
     uploadDir: UPLOAD_DIR,
     imageUrl,
-    rawResponse: text.slice(0, 200),
+    rawResponse: fallbackRes.body.slice(0, 200),
   };
 }
 
@@ -150,7 +202,7 @@ function readBody(req) {
     let raw = "";
     req.on("data", (chunk) => {
       raw += chunk;
-      if (raw.length > 15 * 1024 * 1024) {
+      if (raw.length > 20 * 1024 * 1024) {
         reject(new Error("Payload too large"));
       }
     });
@@ -206,4 +258,27 @@ async function exchangeCodeForToken(mallId, code) {
         return sendHtml(
           res,
           200,
-          `<!doctype html><html lang="
+          `<!doctype html><html lang="ko"><meta charset="utf-8" /><title>토큰 연결 완료</title><body><h3>${mallId} 토큰 연결 완료</h3><p>에디터 창을 새로고침하세요.</p></body></html>`
+        );
+      }
+      const connected = Boolean(getMallToken(mallId));
+      return sendHtml(
+        res,
+        200,
+        `<!doctype html><html lang="ko"><meta charset="utf-8" /><title>리일박스 에디터 서버</title><body><h3>리일박스 에디터 서버 실행 중</h3><p>몰: ${mallId} / 연결 상태: ${connected ? "연결됨" : "미연결"}</p></body></html>`
+      );
+    }
+
+    if (req.method === "GET" && pathname === "/health") {
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === "GET" && pathname === "/auth/start") {
+      const mallId = query.get("mall_id") || query.get("mallId") || "ecudemo414557";
+      const scope =
+        query.get("scope") ||
+        "mall.read_application,mall.write_application,mall.read_design,mall.write_design";
+
+      const authUrl =
+        `https://${mallId}.cafe24api.com/api/v2/oauth/authorize` + `?response_type=code` + `&client_id=${encodeURIComponent(CLIENT_ID)}` +
+        `&state=${encodeURIComponent(mallId)}` + `&redirect_uri=${encodeURIComponent(REDIRECT

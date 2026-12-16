@@ -6,6 +6,7 @@ const { URL } = require("url");
 const PORT = Number(process.env.PORT) || 3000;
 const UPLOAD_DIR = path.join(__dirname, "uploads");
 const DATA_FILE = path.join(__dirname, "data.json");
+const MAX_BODY_BYTES = 15 * 1024 * 1024; // 15MB 제한
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
@@ -43,7 +44,16 @@ function sendJson(res, statusCode, data) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on("data", (c) => chunks.push(c));
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(new Error("요청 본문이 너무 큽니다 (최대 15MB)."));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -62,6 +72,12 @@ function getMime(filePath) {
     ".webm": "video/webm"
   };
   return table[ext] || "application/octet-stream";
+}
+
+function getOrigin(req) {
+  const proto = req.headers["x-forwarded-proto"] || "https";
+  const host = req.headers["x-forwarded-host"] || req.headers.host || "localhost:" + PORT;
+  return proto + "://" + host;
 }
 
 function buildEditorHtml(mallId, shopNo) {
@@ -187,6 +203,10 @@ function buildEditorHtml(mallId, shopNo) {
     "      fileInput.addEventListener(\"change\", (e) => {",
     "        const file = e.target.files && e.target.files[0];",
     "        if (!file) return;",
+    "        if (file.size > 10 * 1024 * 1024) {",
+    "          logEl.textContent = \"10MB 이하 파일만 업로드해 주세요.\";",
+    "          return;",
+    "        }",
     "        logEl.textContent = \"업로드 중...\";",
     "        const reader = new FileReader();",
     "        reader.onload = async () => {",
@@ -232,4 +252,22 @@ function buildEditorHtml(mallId, shopNo) {
     "      const head = document.createElement(\"div\");",
     "      head.className = \"group-head\";",
     "      const title = document.createElement(\"strong\"); title.textContent = \"새 이미지 배너 그룹\";",
-    "      const clsInput = document.createElement(\"input\"); clsInput.type =
+    "      const clsInput = document.createElement(\"input\"); clsInput.type = \"text\"; clsInput.value = defaultClass; clsInput.placeholder = \"Class\";",
+    "      const copyBtn = document.createElement(\"button\"); copyBtn.type = \"button\"; copyBtn.textContent = \"코드복사\";",
+    "      const addBtn = document.createElement(\"button\"); addBtn.type = \"button\"; addBtn.textContent = \"+ 추가\";",
+    "      const delGroupBtn = document.createElement(\"button\"); delGroupBtn.type = \"button\"; delGroupBtn.textContent = \"삭제\";",
+    "      const saveBtn = document.createElement(\"button\"); saveBtn.type = \"button\"; saveBtn.className = \"primary\"; saveBtn.textContent = \"저장 완료\";",
+    "      head.append(title, clsInput, copyBtn, addBtn, delGroupBtn, saveBtn);",
+    "",
+    "      const rowsWrap = document.createElement(\"div\");",
+    "      rowsWrap.appendChild(createRow(1));",
+    "      card.append(head, rowsWrap);",
+    "",
+    "      addBtn.addEventListener(\"click\", () => rowsWrap.appendChild(createRow(rowsWrap.children.length + 1)));",
+    "      copyBtn.addEventListener(\"click\", () => {",
+    "        const cls = clsInput.value.trim() || \"realbox_banner_01\";",
+    "        const snippet = \"<div class=\\\"\" + cls + \"\\\"></div>\";",
+    "        if (navigator.clipboard) navigator.clipboard.writeText(snippet);",
+    "        logEl.textContent = \"스킨 삽입 코드 복사됨: \" + snippet;",
+    "      });",
+    "      delGroupBtn.addEventListener(\"click\", () => card.remove

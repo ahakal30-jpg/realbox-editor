@@ -72,12 +72,14 @@ function makeRandomFileName(originalName, mimeType) {
   return `img_${ts}_${rand}${ext}`;
 }
 
-async function uploadToWebUpload({ mallId, fileName, mimeType, buffer }) {
+async function uploadToWebUpload({ mallId, fileName, mimeType, buffer, adminCookieOverride }) {
   const imageUrl = `${UPLOAD_DIR}/${fileName}`;
   const uploadUrl =
     process.env.CAFE24_UPLOAD_URL ||
     `https://${mallId}.cafe24.com/disp/admin/ecfileupload/upload`;
-  const adminCookie = process.env.CAFE24_ADMIN_COOKIE || "";
+  const adminCookie = String(
+    process.env.CAFE24_ADMIN_COOKIE || adminCookieOverride || ""
+  ).trim();
 
   if (!adminCookie) {
     return {
@@ -102,6 +104,7 @@ async function uploadToWebUpload({ mallId, fileName, mimeType, buffer }) {
     headers: {
       Cookie: adminCookie,
       Referer: `https://${mallId}.cafe24.com/disp/admin/ecfileupload/main?type=download`,
+      Origin: `https://${mallId}.cafe24.com`,
       "User-Agent": "Mozilla/5.0",
     },
     body: form,
@@ -111,7 +114,7 @@ async function uploadToWebUpload({ mallId, fileName, mimeType, buffer }) {
   if (!res.ok) {
     return {
       uploaded: false,
-      uploadError: `업로드 요청 실패 (HTTP ${res.status}): ${text.slice(0, 180)}`,
+      uploadError: `업로드 요청 실패 (HTTP ${res.status}): ${text.slice(0, 200)}`,
       fileName,
       uploadDir: UPLOAD_DIR,
       imageUrl,
@@ -123,6 +126,7 @@ async function uploadToWebUpload({ mallId, fileName, mimeType, buffer }) {
     fileName,
     uploadDir: UPLOAD_DIR,
     imageUrl,
+    rawResponse: text.slice(0, 200),
   };
 }
 
@@ -317,6 +321,7 @@ const server = http.createServer(async (req, res) => {
       const mallId = body.mallId || body.mall_id || "ecudemo414557";
       const originalName = String(body.fileName || "image.jpg");
       const mimeType = String(body.mimeType || "image/jpeg");
+      const adminCookieOverride = String(body.adminCookie || "");
       const base64Data = String(body.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
 
       if (!base64Data) {
@@ -330,6 +335,7 @@ const server = http.createServer(async (req, res) => {
         fileName: randomFileName,
         mimeType,
         buffer,
+        adminCookieOverride,
       });
 
       return sendJson(res, 200, {

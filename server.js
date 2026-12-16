@@ -1,277 +1,339 @@
-const express = require('express');
-const crypto = require('crypto');
+import express from "express";
+import cors from "cors";
+import fs from "node:fs/promises";
+import path from "node:path";
+
 const app = express();
+app.use(cors());
+app.use(express.json());
 
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true }));
+const PORT = process.env.PORT || 3000;
+const CLIENT_ID = process.env.CAFE24_CLIENT_ID;
+const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET;
+const REDIRECT_URI = process.env.CAFE24_REDIRECT_URI;
+const API_VERSION = process.env.CAFE24_API_VERSION || "2026-12-01";
 
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
-  if (req.method === 'OPTIONS') return res.sendStatus(204);
-  next();
-});
+const DATA_DIR = process.env.DATA_DIR || "/tmp/reelbox-data";
+const TOKENS_FILE = path.join(DATA_DIR, "tokens.json");
+const DRAFTS_FILE = path.join(DATA_DIR, "drafts.json");
 
-const CLIENT_ID = process.env.CAFE24_CLIENT_ID || 'fDU6TYLkd6VQpPhtQ2hXZH';
-const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || '';
-const REDIRECT_URI = process.env.CAFE24_REDIRECT_URI || 'https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback';
-
-const tokenStore = new Map();
-const savedBannerStore = new Map();
-
-function verifyCafe24Hmac(queryObj = {}) {
-  if (!CLIENT_SECRET || !queryObj.hmac) return false;
-  const { hmac, ...rest } = queryObj;
-  const sortedQuery = Object.keys(rest)
-    .sort()
-    .map((key) => `${key}=${Array.isArray(rest[key]) ? rest[key].join(',') : rest[key]}`)
-    .join('&');
-
-  const digest = crypto
-    .createHmac('sha256', CLIENT_SECRET)
-    .update(sortedQuery)
-    .digest('base64');
-
-  const a = Buffer.from(String(hmac));
-  const b = Buffer.from(digest);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+async function ensureDataDir() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
 }
 
-app.use((req, res, next) => {
-  if (req.path === '/' || req.path === '/api/banner/overwrite' || req.path === '/auth/callback') {
-    return next();
+async function readJson(filePath, fallback) {
+  try {
+    const raw = await fs.readFile(filePath, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
   }
-  if (req.query && req.query.hmac && !verifyCafe24Hmac(req.query)) {
-    return res.status(401).send('유효하지 않은 앱 요청 서명(hmac)입니다.');
-  }
-  return next();
-});
+}
 
-app.get('/', (req, res) => {
-  return res.status(200).json({
+async function writeJson(filePath, data) {
+  await ensureDataDir();
+  await fs.writeFile(filePath, JSON.stringify(data, null, 2), "utf8");
+}
+
+async function getTokenRecord(mallId) {
+  const tokens = await readJson(TOKENS_FILE, {});
+  return tokens[mallId] || null;
+}
+
+async function saveTokenRecord(mallId, tokenPayload) {
+  const tokens = await readJson(TOKENS_FILE, {});
+  tokens[mallId] = {
+    ...tokenPayload,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeJson(TOKENS_FILE, tokens);
+  return tokens[mallId];
+}
+
+async function saveDraft(entry) {
+  const drafts = await readJson(DRAFTS_FILE, {});
+  const key = `${entry.mallId}:${entry.skinNo}:${entry.filePath}`;
+  drafts[key] = {
+    ...entry,
+    updatedAt: new Date().toISOString(),
+  };
+  await writeJson(DRAFTS_FILE, drafts);
+  return drafts[key];
+}
+
+function resolveMallIdFromQuery(query) {
+  if (query?.mall_id) return String(query.mall_id).trim();
+  if (query?.iss) {
+    try {
+      const host = new URL(String(query.iss)).hostname;
+      return host.split(".")[0];
+    } catch {
+      // ignore invalid url
+    }
+  }
+  return "ecudemo414557";
+}
+
+async function requestCafe24Token(mallId, paramsObj) {
+  if (!CLIENT_ID || !CLIENT_SECRET) {
+    throw new Error("Missing CAFE24_CLIENT_ID or CAFE24_CLIENT_SECRET");
+  }
+
+  const tokenUrl = `https://${mallId}.cafe24api.com/api/v2/oauth/token`;
+  const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
+  const body = new URLSearchParams(paramsObj);
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const res = await fetch(tokenUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: body.toString(),
+      signal: controller.signal,
+    });
+
+    const text = await res.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = { raw: text };
+    }
+
+    if (!res.ok) {
+      const err = new Error(`Cafe24 token API ${res.status}`);
+      err.status = res.status;
+      err.details = json;
+      throw err;
+    }
+
+    return json;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function getValidAccessToken(mallId) {
+  const record = await getTokenRecord(mallId);
+  if (!record?.access_token) return null;
+
+  const expiresAt = record.expires_at ? Date.parse(record.expires_at) : 0;
+  const isExpiringSoon = expiresAt > 0 && expiresAt - Date.now() < 5 * 60 * 1000;
+
+  if (!isExpiringSoon) {
+    return record.access_token;
+  }
+
+  if (record.refresh_token) {
+    const refreshed = await requestCafe24Token(mallId, {
+      grant_type: "refresh_token",
+      refresh_token: record.refresh_token,
+    });
+    const saved = await saveTokenRecord(mallId, refreshed);
+    return saved.access_token;
+  }
+
+  return record.access_token;
+}
+
+async function overwriteCafe24SkinFile({ mallId, skinNo, filePath, newSrc, accessToken }) {
+  const cleanSkinNo = String(skinNo || "skin-skin1").replace(/^skin-/, "");
+  const getUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/files?file_path=${encodeURIComponent(
+    filePath || "img.html"
+  )}`;
+
+  const getRes = await fetch(getUrl, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "X-Cafe24-Api-Version": API_VERSION,
+      "Content-Type": "application/json",
+    },
+  });
+
+  const getData = await getRes.json().catch(() => ({}));
+  if (!getRes.ok) {
+    const err = new Error(`Cafe24 skin GET failed (${getRes.status})`);
+    err.status = getRes.status;
+    err.details = getData;
+    throw err;
+  }
+
+  const originalContent =
+    getData?.file?.content ??
+    getData?.files?.[0]?.content ??
+    "";
+
+  const updatedContent = originalContent
+    ? originalContent
+        .replace(/(<img\b[^>]*\bsrc=")([^"]*)(")/gi, `$1${newSrc}$3`)
+        .replace(/(<img\b[^>]*\bdata-src=")([^"]*)(")/gi, `$1${newSrc}$3`)
+    : `<img src="${newSrc}" data-src="${newSrc}" alt="수정 대상 이미지">`;
+
+  const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${cleanSkinNo}/files`;
+  const putRes = await fetch(putUrl, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "X-Cafe24-Api-Version": API_VERSION,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      shop_no: 1,
+      request: {
+        file_path: filePath || "img.html",
+        content: updatedContent,
+      },
+    }),
+  });
+
+  const putData = await putRes.json().catch(() => ({}));
+  if (!putRes.ok) {
+    const err = new Error(`Cafe24 skin PUT failed (${putRes.status})`);
+    err.status = putRes.status;
+    err.details = putData;
+    throw err;
+  }
+
+  return { updatedContent, apiResponse: putData };
+}
+
+app.get("/", (req, res) => {
+  res.json({
     ok: true,
-    service: 'reelbox-editor-server',
-    endpoints: ['/auth/callback', '/api/banner/overwrite']
+    service: "reelbox-editor-server",
+    endpoints: ["/auth/callback", "/api/banner/overwrite"],
   });
 });
 
-async function saveMallToken(mallId, tokenData) {
-  tokenStore.set(mallId, { ...tokenData, updatedAt: Date.now() });
-}
+app.get("/auth/callback", async (req, res) => {
+  const mallId = resolveMallIdFromQuery(req.query);
+  const code = req.query?.code ? String(req.query.code) : "";
 
-async function getValidMallToken(mallId) {
-  const saved = tokenStore.get(mallId);
-  if (saved && saved.access_token) {
-    if (!saved.expires_at || Date.now() < saved.expires_at - 60000) {
-      return saved.access_token;
-    }
-    if (saved.refresh_token && CLIENT_SECRET) {
-      const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
-      const r = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${basicAuth}`,
-          'Content-Type': 'application/x-www-form-urlencoded'
-        },
-        body: new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: saved.refresh_token
-        })
-      });
-      const j = await r.json().catch(() => ({}));
-      if (r.ok && j.access_token) {
-        const nextData = {
-          access_token: j.access_token,
-          refresh_token: j.refresh_token || saved.refresh_token,
-          expires_at: j.expires_at ? Date.parse(j.expires_at) : Date.now() + 7000 * 1000
-        };
-        await saveMallToken(mallId, nextData);
-        return nextData.access_token;
-      }
-    }
+  if (!code) {
+    return res.status(400).json({ ok: false, error: "missing_code", mallId });
   }
-  return process.env[`CAFE24_TOKEN_${mallId}`] || '';
-}
 
-app.get('/auth/callback', async (req, res) => {
   try {
-    const code = req.query.code;
-    const mallId = req.query.mall_id || req.query.state || 'ecudemo414557';
-    if (!code) return res.status(400).json({ ok: false, message: '인증코드(code)가 없습니다.' });
-    if (!CLIENT_SECRET) return res.status(500).json({ ok: false, message: 'CAFE24_CLIENT_SECRET 환경변수가 필요합니다.' });
-
-    const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
-    const body = new URLSearchParams({
-      grant_type: 'authorization_code',
-      code: String(code),
-      redirect_uri: REDIRECT_URI
+    const tokenData = await requestCafe24Token(mallId, {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REDIRECT_URI,
     });
 
-    const tokenRes = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${basicAuth}`,
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
-      body
-    });
-    const tokenJson = await tokenRes.json().catch(() => ({}));
-    if (!tokenRes.ok || !tokenJson.access_token) {
-      return res.status(tokenRes.status || 400).json({ ok: false, tokenError: tokenJson });
-    }
+    await saveTokenRecord(mallId, tokenData);
 
-    await saveMallToken(mallId, {
-      access_token: tokenJson.access_token,
-      refresh_token: tokenJson.refresh_token,
-      expires_at: tokenJson.expires_at ? Date.parse(tokenJson.expires_at) : Date.now() + 7000 * 1000
+    return res.json({
+      ok: true,
+      mallId,
+      connected: true,
+      expires_at: tokenData.expires_at,
     });
-
-    return res.status(200).json({ ok: true, mallId, tokenSaved: true });
   } catch (err) {
-    return res.status(500).json({ ok: false, error: String(err) });
+    console.error("OAuth callback error:", err, err?.cause, err?.details);
+    return res.status(err.status || 500).json({
+      ok: false,
+      mallId,
+      error: err.message || String(err),
+      cause: err?.cause ? String(err.cause) : undefined,
+      details: err?.details,
+    });
   }
 });
 
-function overwriteImageTagHtml(html, oldSrc, newSrc) {
-  if (!html || !newSrc) return html;
-  const nextTag = `<img src="${newSrc}">`;
-  if (oldSrc) {
-    const safeOld = oldSrc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const exactImgTagRegex = new RegExp(`<img\\b[^>]*?\\bsrc\\s*=\\s*["']${safeOld}["'][^>]*\\/?>`, 'gi');
-    if (exactImgTagRegex.test(html)) {
-      return html.replace(exactImgTagRegex, nextTag);
-    }
-  }
-  const firstImgTagRegex = /<img\b[^>]*>/i;
-  if (firstImgTagRegex.test(html)) {
-    return html.replace(firstImgTagRegex, nextTag);
-  }
-  return html;
-}
+app.post("/api/banner/overwrite", async (req, res) => {
+  const {
+    mallId = "ecudemo414557",
+    skinNo = "skin-skin1",
+    filePath = "img.html",
+    oldSrc = "",
+    newSrc = "",
+  } = req.body || {};
 
-async function resolveDefaultSkinNo(mallId, token, providedSkinNo) {
-  const cleanNo = String(providedSkinNo || '').trim();
-  const isNumericSkinNo = /^\d+$/.test(cleanNo);
-  if (isNumericSkinNo) return cleanNo;
+  if (!newSrc) {
+    return res.status(400).json({ ok: false, error: "missing_newSrc" });
+  }
+
+  const updatedImgTag = `<img src="${newSrc}">`;
+  const updatedHtml = `<img\n  src="${newSrc}"\n  data-src="${newSrc}"\n  alt="수정 대상 이미지"\n>`;
+
+  await saveDraft({
+    mallId,
+    skinNo,
+    filePath,
+    oldSrc,
+    newSrc,
+    updatedImgTag,
+    updatedHtml,
+  });
 
   try {
-    const res = await fetch(`https://${mallId}.cafe24api.com/api/v2/admin/themes`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'X-Cafe24-Api-Version': '2026-12-01'
-      }
-    });
-    const json = await res.json().catch(() => ({}));
-    const themes = Array.isArray(json.themes) ? json.themes : [];
-    const defaultTheme =
-      themes.find((t) => t && (t.is_default === true || t.default === true)) ||
-      themes.find((t) => t && (String(t.skin_code || '').includes('skin1') || String(t.theme_name || '').toLowerCase().includes('island'))) ||
-      themes[0];
-
-    if (defaultTheme) {
-      const foundId = defaultTheme.skin_no || defaultTheme.skinNo || defaultTheme.theme_id;
-      if (foundId !== undefined && foundId !== null && String(foundId).trim() !== '') {
-        return String(foundId).trim();
-      }
-    }
-  } catch (_) {}
-
-  return cleanNo || 'skin-skin1';
-}
-
-app.post('/api/banner/overwrite', async (req, res) => {
-  try {
-    const {
-      mallId = 'ecudemo414557',
-      skinNo = 'skin-skin1',
-      filePath = 'editor.html',
-      oldSrc = '',
-      newSrc = '',
-      currentHtml = '',
-      updatedHtml = ''
-    } = req.body || {};
-
-    const cleanFilePath = String(filePath || 'editor.html').trim() || 'editor.html';
-    const nextHtml = updatedHtml || overwriteImageTagHtml(currentHtml, oldSrc, newSrc);
-    const storeKey = `${mallId}:${skinNo}:${cleanFilePath}`;
-    savedBannerStore.set(storeKey, {
-      mallId,
-      skinNo,
-      filePath: cleanFilePath,
-      oldSrc,
-      newSrc,
-      imgTag: `<img src="${newSrc}">`,
-      updatedHtml: nextHtml,
-      savedAt: new Date().toISOString()
-    });
-
-    const token = await getValidMallToken(mallId);
-    if (!token) {
-      return res.status(200).json({
+    const accessToken = await getValidAccessToken(mallId);
+    if (!accessToken) {
+      return res.json({
         ok: true,
         saved: true,
         accountApplied: false,
         mallId,
         skinNo,
         resolvedSkinNo: skinNo,
-        filePath: cleanFilePath,
+        filePath,
         oldSrc,
         newSrc,
         registeredImageUrl: newSrc,
-        updatedImgTag: `<img src="${newSrc}">`,
-        updatedHtml: nextHtml,
-        message: '서버에 저장 완료. 카페24 계정 스킨 반영을 위해 /auth/callback 토큰을 연결하세요.'
+        updatedImgTag,
+        updatedHtml,
+        message:
+          "서버에 저장 완료. 카페24 계정 스킨 반영을 위해 /auth/callback 토큰을 연결하세요.",
       });
     }
 
-    const resolvedSkinNo = await resolveDefaultSkinNo(mallId, token, skinNo);
-    const putUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${resolvedSkinNo}/files`;
-    const putRes = await fetch(putUrl, {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'X-Cafe24-Api-Version': '2026-12-01'
-      },
-      body: JSON.stringify({
-        request: {
-          filename: cleanFilePath,
-          content: nextHtml
-        }
-      })
-    });
-    const putJson = await putRes.json().catch(() => ({}));
-
-    return res.status(200).json({
-      ok: putRes.ok,
-      saved: true,
-      accountApplied: putRes.ok,
-      skinApplied: putRes.ok,
+    const skinResult = await overwriteCafe24SkinFile({
       mallId,
-      skinNo: resolvedSkinNo,
-      resolvedSkinNo,
-      filePath: cleanFilePath,
+      skinNo,
+      filePath,
+      newSrc,
+      accessToken,
+    });
+
+    return res.json({
+      ok: true,
+      saved: true,
+      accountApplied: true,
+      mallId,
+      skinNo,
+      resolvedSkinNo: skinNo,
+      filePath,
       oldSrc,
       newSrc,
       registeredImageUrl: newSrc,
-      updatedImgTag: `<img src="${newSrc}">`,
-      updatedHtml: nextHtml,
-      cafe24: putJson,
-      message: putRes.ok
-        ? '카페24 대표디자인 스킨 파일 반영 완료'
-        : '카페24 스킨 API 호출 실패 — filePath(대상 파일 경로), cafe24 응답, 토큰/권한을 확인하세요.'
+      updatedImgTag,
+      updatedHtml,
+      skinResult,
+      message: "서버 저장 및 카페24 계정 스킨 반영 완료.",
     });
   } catch (err) {
-    return res.status(500).json({
+    console.error("Skin overwrite error:", err, err?.details);
+    return res.status(err.status || 500).json({
       ok: false,
-      saved: false,
+      saved: true,
       accountApplied: false,
-      error: String(err)
+      mallId,
+      skinNo,
+      filePath,
+      newSrc,
+      error: err.message || String(err),
+      details: err?.details,
     });
   }
 });
 
-app.listen(process.env.PORT || 3000);
+app.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
+});

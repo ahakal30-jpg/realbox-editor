@@ -50,9 +50,24 @@ function sanitizeSegment(value, fallback = "default") {
   return cleaned || fallback;
 }
 
+function sanitizeFileName(fileName) {
+  const raw = String(fileName || "").trim();
+  const ext = path.extname(raw).toLowerCase();
+  const base = path
+    .basename(raw, ext)
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 60);
+  const safeExt = /^\.[a-z0-9]{1,8}$/i.test(ext) ? ext : ".jpg";
+  return base ? `${base}${safeExt}` : "";
+}
+
 function sendUploadedFile(res, segments) {
   const safeSegments = segments
-    .map((seg) => sanitizeSegment(decodeURIComponent(seg || ""), ""))
+    .map((seg, idx) =>
+      idx === segments.length - 1
+        ? sanitizeFileName(decodeURIComponent(seg || ""))
+        : sanitizeSegment(decodeURIComponent(seg || ""), "")
+    )
     .filter(Boolean);
 
   if (safeSegments.length < 2) {
@@ -86,7 +101,8 @@ const storage = multer.diskStorage({
       .basename(file.originalname || "image", ext)
       .replace(/[^a-zA-Z0-9_-]/g, "_")
       .slice(0, 40);
-    cb(null, `${Date.now()}_${base || "img"}${ext}`);
+    const safeExt = /^\.[a-z0-9]{1,8}$/i.test(ext) ? ext : ".jpg";
+    cb(null, `${Date.now()}_${base || "img"}${safeExt}`);
   }
 });
 
@@ -122,7 +138,6 @@ function handleUpload(req, res) {
     "default"
   );
 
-  // 임시 경로에 저장된 상태를 반환하고, 저장 완료 시 계정/폴더로 확정 이동
   const tempUrl = `${PUBLIC_BASE_URL}/uploads/_tmp/${uploadedFile.filename}`;
 
   return res.status(200).json({
@@ -136,13 +151,26 @@ function handleUpload(req, res) {
   });
 }
 
+function extractSafeFileName(item) {
+  const candidates = [
+    item?.fileName,
+    item?.imageUrl,
+    item?.url,
+    item?.tempUrl
+  ].filter(Boolean);
+
+  for (const raw of candidates) {
+    const str = String(raw).split("?")[0].split("#")[0];
+    const lastPart = str.includes("/") ? str.slice(str.lastIndexOf("/") + 1) : str;
+    const cleaned = sanitizeFileName(lastPart);
+    if (cleaned) return cleaned;
+  }
+  return "";
+}
+
 function commitItemToAccountFolder(item, safeMall, safeGroup) {
   if (!item || typeof item !== "object") return item;
-  const rawUrl = String(item.imageUrl || item.url || item.tempUrl || "").trim();
-  if (!rawUrl) return item;
-
-  const match = rawUrl.match(/\/([^/?#]+)(?:[?#].*)?$/);
-  const fileName = sanitizeSegment(match ? match[1] : item.fileName || "", "");
+  const fileName = extractSafeFileName(item);
   if (!fileName) return item;
 
   const tmpFile = path.join(TMP_ROOT, fileName);
@@ -152,7 +180,10 @@ function commitItemToAccountFolder(item, safeMall, safeGroup) {
   fs.mkdirSync(accountDir, { recursive: true });
 
   if (fs.existsSync(tmpFile)) {
-    fs.renameSync(tmpFile, accountFile);
+    fs.copyFileSync(tmpFile, accountFile);
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch (_) {}
   }
 
   const finalUrl = `${PUBLIC_BASE_URL}/${safeMall}/${safeGroup}/${fileName}`;

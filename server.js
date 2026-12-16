@@ -71,6 +71,41 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage });
 
+function runUploadAny(req, res, next) {
+  upload.any()(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err.message || "파일 업로드 처리 중 오류가 발생했습니다."
+      });
+    }
+    next();
+  });
+}
+
+function handleUpload(req, res) {
+  const uploadedFile =
+    req.file ||
+    (Array.isArray(req.files) && req.files.length > 0 ? req.files[0] : null);
+
+  if (!uploadedFile) {
+    return res.status(400).json({ ok: false, error: "업로드할 파일이 없습니다." });
+  }
+
+  const mallId = sanitizeSegment(req.body?.mall_id || req.query?.mall_id, "common");
+  const groupId = sanitizeSegment(req.body?.group_id || req.query?.group_id, "default");
+  const fileUrl = `${PUBLIC_BASE_URL}/uploads/${mallId}/${groupId}/${uploadedFile.filename}`;
+
+  return res.status(200).json({
+    ok: true,
+    url: fileUrl,
+    imageUrl: fileUrl,
+    fileName: uploadedFile.filename,
+    mall_id: mallId,
+    group_id: groupId
+  });
+}
+
 function getBannerStorePath(mallId, groupId) {
   const safeMall = sanitizeSegment(mallId, "common");
   const safeGroup = sanitizeSegment(groupId, "dbj_banner_01");
@@ -79,28 +114,8 @@ function getBannerStorePath(mallId, groupId) {
   return path.join(mallDir, `${safeGroup}.json`);
 }
 
-function handleUpload(req, res) {
-  const file = req.file;
-  if (!file) {
-    return res.status(400).json({ ok: false, error: "업로드할 파일이 없습니다." });
-  }
-
-  const mallId = sanitizeSegment(req.body?.mall_id || req.query?.mall_id, "common");
-  const groupId = sanitizeSegment(req.body?.group_id || req.query?.group_id, "default");
-  const fileUrl = `${PUBLIC_BASE_URL}/uploads/${mallId}/${groupId}/${file.filename}`;
-
-  return res.status(200).json({
-    ok: true,
-    url: fileUrl,
-    imageUrl: fileUrl,
-    fileName: file.filename,
-    mall_id: mallId,
-    group_id: groupId
-  });
-}
-
-app.post("/api/upload", upload.single("file"), handleUpload);
-app.post("/api/upload/image", upload.single("image"), handleUpload);
+app.post("/api/upload", runUploadAny, handleUpload);
+app.post("/api/upload/image", runUploadAny, handleUpload);
 
 app.post("/api/banners/save", (req, res) => {
   const mallId = req.body?.mall_id || req.query?.mall_id;
@@ -153,6 +168,11 @@ app.get("/api/banners/:mallId/:groupId", (req, res) => {
 
 app.get("/health", (req, res) => {
   res.status(200).json({ ok: true });
+});
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ ok: false, error: err.message || "Internal Server Error" });
 });
 
 app.listen(PORT, () => {

@@ -29,7 +29,10 @@ function getMallToken(mallId) {
   const targetMall = mallId || "ecudemo414557";
   const entry = tokenStore.get(targetMall);
   if (entry && entry.accessToken) return entry.accessToken;
-  if (process.env.CAFE24_ACCESS_TOKEN && targetMall === (process.env.CAFE24_MALL_ID || "ecudemo414557")) {
+  if (
+    process.env.CAFE24_ACCESS_TOKEN &&
+    targetMall === (process.env.CAFE24_MALL_ID || "ecudemo414557")
+  ) {
     return process.env.CAFE24_ACCESS_TOKEN;
   }
   return "";
@@ -58,7 +61,10 @@ function normalizeTargetPath(rawPath, mallId = "ecudemo414557") {
 function setCorsHeaders(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Cafe24-Api-Version");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type,Authorization,X-Cafe24-Api-Version"
+  );
 }
 
 function sendJson(res, statusCode, data) {
@@ -96,7 +102,9 @@ function readBody(req) {
 
 async function exchangeCodeForToken(mallId, code) {
   if (!CLIENT_ID || !CLIENT_SECRET) {
-    throw new Error("CAFE24_CLIENT_ID 또는 CAFE24_CLIENT_SECRET 환경변수가 없습니다.");
+    throw new Error(
+      "CAFE24_CLIENT_ID 또는 CAFE24_CLIENT_SECRET 환경변수가 없습니다."
+    );
   }
 
   const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
@@ -125,7 +133,9 @@ async function exchangeCodeForToken(mallId, code) {
   }
 
   if (!res.ok || !json.access_token) {
-    throw new Error(json.error_description || json.error || `OAuth Token HTTP ${res.status}`);
+    throw new Error(
+      json.error_description || json.error || `OAuth Token HTTP ${res.status}`
+    );
   }
 
   tokenStore.set(mallId, {
@@ -153,7 +163,10 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const parsedUrl = new URL(
+      req.url || "/",
+      `http://${req.headers.host || "localhost"}`
+    );
     const pathname = parsedUrl.pathname;
     const query = parsedUrl.searchParams;
 
@@ -216,10 +229,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && pathname === "/api/auth/token") {
       const body = await readBody(req);
       const mallId = body.mallId || body.mall_id || "ecudemo414557";
-      const accessToken = String(body.accessToken || body.access_token || "").trim();
-      const refreshToken = String(body.refreshToken || body.refresh_token || "").trim();
+      const accessToken = String(
+        body.accessToken || body.access_token || ""
+      ).trim();
+      const refreshToken = String(
+        body.refreshToken || body.refresh_token || ""
+      ).trim();
       if (!accessToken) {
-        return sendJson(res, 400, { ok: false, error: "accessToken이 필요합니다." });
+        return sendJson(res, 400, {
+          ok: false,
+          error: "accessToken이 필요합니다.",
+        });
       }
       tokenStore.set(mallId, {
         accessToken,

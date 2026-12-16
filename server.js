@@ -1,11 +1,10 @@
-require('dotenv').config();
 const express = require('express');
 const crypto = require('crypto');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// 환경 변수에서 민감 정보 읽기 (코드나 프론트엔드에 직접 적지 않음)
+// Railway Variables 등 환경 변수에서 민감 정보 읽기
 const PORT = process.env.PORT || 3000;
 const CLIENT_ID = process.env.CAFE24_CLIENT_ID || '';
 const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || '';
@@ -50,7 +49,7 @@ app.get('/auth/start', (req, res) => {
     return res.status(400).json({ ok: false, message: '올바른 mall_id가 필요합니다.' });
   }
   if (!CLIENT_ID || !REDIRECT_URI) {
-    return res.status(500).json({ ok: false, message: '서버 환경변수(CLIENT_ID, REDIRECT_URI)를 확인하세요.' });
+    return res.status(500).json({ ok: false, message: '서버 환경변수(CAFE24_CLIENT_ID, CAFE24_REDIRECT_URI)를 확인하세요.' });
   }
 
   const state = crypto.randomBytes(16).toString('hex');
@@ -167,7 +166,6 @@ function replaceMediaSourcesInHtml(html, replacements = []) {
     }
     if (typeof item.oldUrl === 'string' && item.oldUrl.trim()) {
       const escapedOld = item.oldUrl.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      // src="...", poster="...", <source src="..."> 값 치환
       const attrRegex = new RegExp(`((?:src|poster)\\s*=\\s*["'])${escapedOld}(["'])`, 'g');
       updatedHtml = updatedHtml.replace(attrRegex, `$1${item.newUrl.trim()}$2`);
     }
@@ -208,7 +206,6 @@ app.post('/api/banner/overwrite', async (req, res) => {
       }
       nextHtml = prevSnapshot.html;
     } else {
-      // 덮어쓰기 직전 원본 HTML 스냅샷 저장
       rollbackStore.set(historyKey, {
         html: currentHtml,
         savedAt: Date.now()
@@ -216,11 +213,7 @@ app.post('/api/banner/overwrite', async (req, res) => {
       nextHtml = replaceMediaSourcesInHtml(currentHtml, replacements);
     }
 
-    // 토큰 확보 (만료 임박 시 자동 재발급)
     const accessToken = await getValidAccessToken(mallId);
-
-    // 실제 카페24 Admin API 호출 지점 (스킨/페이지 수정 엔드포인트와 연동)
-    // 필요에 따라 기존에 쓰시던 카페24 API 호출 함수로 연결하세요.
     const apiUrl = `https://${mallId}.cafe24api.com/api/v2/admin/themes/${skinNo}/pages`;
 
     return res.json({

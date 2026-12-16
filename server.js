@@ -5,9 +5,10 @@ const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const PUBLIC_BASE_URL =
+const PUBLIC_BASE_URL = (
   process.env.PUBLIC_BASE_URL ||
-  "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app";
+  "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app"
+).replace(/\/+$/, "");
 
 // 1. 최상단 CORS 미들웨어 (멀티몰 *.cafe24.com 및 스킨매니저 출처 허용)
 app.use((req, res, next) => {
@@ -42,14 +43,38 @@ const UPLOAD_ROOT = path.join(__dirname, "uploads");
 fs.mkdirSync(DATA_ROOT, { recursive: true });
 fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
 
-app.use("/uploads", express.static(UPLOAD_ROOT));
-
 function sanitizeSegment(value, fallback = "default") {
   const cleaned = String(value || "")
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, "");
   return cleaned || fallback;
 }
+
+function sendUploadedFile(res, segments) {
+  const safeSegments = segments
+    .map((seg) => sanitizeSegment(decodeURIComponent(seg || ""), ""))
+    .filter(Boolean);
+
+  if (safeSegments.length < 2) {
+    return res.status(404).json({ ok: false, error: "File not found" });
+  }
+
+  const rootResolved = path.resolve(UPLOAD_ROOT);
+  const fullPath = path.resolve(rootResolved, ...safeSegments);
+
+  if (!fullPath.startsWith(rootResolved + path.sep)) {
+    return res.status(403).json({ ok: false, error: "Forbidden" });
+  }
+
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    return res.status(404).json({ ok: false, error: "File not found" });
+  }
+
+  return res.sendFile(fullPath);
+}
+
+// 기존 /uploads 경로 호환 서빙
+app.use("/uploads", express.static(UPLOAD_ROOT));
 
 const storage = multer.diskStorage({
   destination(req, file, cb) {
@@ -94,7 +119,7 @@ function handleUpload(req, res) {
 
   const mallId = sanitizeSegment(req.body?.mall_id || req.query?.mall_id, "common");
   const groupId = sanitizeSegment(req.body?.group_id || req.query?.group_id, "default");
-  const fileUrl = `${PUBLIC_BASE_URL}/uploads/${mallId}/${groupId}/${uploadedFile.filename}`;
+  const fileUrl = `${PUBLIC_BASE_URL}/${mallId}/${groupId}/${uploadedFile.filename}`;
 
   return res.status(200).json({
     ok: true,
@@ -168,6 +193,24 @@ app.get("/api/banners/:mallId/:groupId", (req, res) => {
 
 app.get("/health", (req, res) => {
   res.status(200).json({ ok: true });
+});
+
+// /<아이디>/<폴더>/<파일명> 또는 더 깊은 하위 폴더 경로 서빙
+app.get("/:mallId/:folder/:fileName", (req, res) => {
+  return sendUploadedFile(res, [
+    req.params.mallId,
+    req.params.folder,
+    req.params.fileName
+  ]);
+});
+
+app.get("/:mallId/:folder1/:folder2/:fileName", (req, res) => {
+  return sendUploadedFile(res, [
+    req.params.mallId,
+    req.params.folder1,
+    req.params.folder2,
+    req.params.fileName
+  ]);
 });
 
 app.use((err, req, res, next) => {

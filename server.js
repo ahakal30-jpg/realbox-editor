@@ -119,6 +119,85 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true, status: "running" });
 });
 
+app.get("/auth/start", (req, res) => {
+  const mallId = sanitizeSegment(req.query?.mall_id, "ecudemo414557");
+  const clientId = (process.env.CAFE24_CLIENT_ID || "").trim();
+  const redirectUri = (
+    process.env.CAFE24_REDIRECT_URI ||
+    "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback"
+  ).trim();
+  const scope = (
+    process.env.CAFE24_SCOPE ||
+    "mall.read_application,mall.write_application,mall.read_design,mall.write_design"
+  ).trim();
+
+  if (!clientId) {
+    return res.status(400).send("CAFE24_CLIENT_ID 환경변수가 설정되지 않았습니다.");
+  }
+
+  const authUrl =
+    `https://${mallId}.cafe24api.com/api/v2/oauth/authorize` +
+    `?response_type=code` +
+    `&client_id=${encodeURIComponent(clientId)}` +
+    `&state=${encodeURIComponent(mallId)}` +
+    `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+    `&scope=${encodeURIComponent(scope)}`;
+
+  return res.redirect(authUrl);
+});
+
+app.get("/auth/callback", async (req, res) => {
+  const code = String(req.query?.code || "").trim();
+  const mallId = sanitizeSegment(req.query?.state || req.query?.mall_id, "ecudemo414557");
+  const clientId = (process.env.CAFE24_CLIENT_ID || "").trim();
+  const clientSecret = (process.env.CAFE24_CLIENT_SECRET || "").trim();
+  const redirectUri = (
+    process.env.CAFE24_REDIRECT_URI ||
+    "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback"
+  ).trim();
+
+  if (!code) {
+    return res.status(400).send("인증 코드(code)가 없습니다.");
+  }
+  if (!clientId || !clientSecret) {
+    return res.status(400).send("CAFE24_CLIENT_ID 또는 CAFE24_CLIENT_SECRET 환경변수가 없습니다.");
+  }
+
+  try {
+    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+    const body = new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri
+    });
+
+    const tokenRes = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body
+    });
+
+    const tokenData = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenData.access_token) {
+      return res
+        .status(502)
+        .send(`<pre>토큰 발급 실패 (${tokenRes.status}):\n${JSON.stringify(tokenData, null, 2)}</pre>`);
+    }
+
+    return res.send(`
+      <h2>카페24 액세스 토큰 발급 완료</h2>
+      <p>아래 <b>access_token</b> 값을 복사해 Railway Variables의 <code>CAFE24_ACCESS_TOKEN</code> 값에 넣고 Add를 누르세요.</p>
+      <textarea rows="4" cols="90" readonly>${tokenData.access_token}</textarea>
+      <pre>${JSON.stringify(tokenData, null, 2)}</pre>
+    `);
+  } catch (err) {
+    return res.status(500).send(`토큰 교환 중 오류: ${err.message}`);
+  }
+});
+
 app.post("/api/account/register-image", runUploadAny, async (req, res) => {
   const uploadedFile =
     req.file ||

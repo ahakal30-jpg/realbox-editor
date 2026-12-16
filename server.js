@@ -1,4 +1,5 @@
 const http = require("http");
+const crypto = require("crypto");
 const { URL } = require("url");
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -8,6 +9,8 @@ const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET || "";
 const REDIRECT_URI =
   process.env.CAFE24_REDIRECT_URI ||
   "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback";
+
+const UPLOAD_DIR = "/web/upload";
 
 const sectionsStore = new Map();
 const tokenStore = new Map();
@@ -38,11 +41,94 @@ function getMallToken(mallId) {
   return "";
 }
 
+function makeRandomFileName(originalName, mimeType) {
+  const extByMime = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+  };
+
+  const raw = String(originalName || "image.jpg");
+  const dotIdx = raw.lastIndexOf(".");
+  let ext = dotIdx >= 0 ? raw.slice(dotIdx).toLowerCase() : "";
+  if (!/^\.(jpg|jpeg|png|webp|gif|avif)$/.test(ext)) {
+    ext = extByMime[String(mimeType || "").toLowerCase()] || ".jpg";
+  }
+  if (ext === ".jpeg") ext = ".jpg";
+
+  const now = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const ts =
+    `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, "0")}${String(
+      now.getUTCDate()
+    ).padStart(2, "0")}_` +
+    `${String(now.getUTCHours()).padStart(2, "0")}${String(
+      now.getUTCMinutes()
+    ).padStart(2, "0")}${String(now.getUTCSeconds()).padStart(2, "0")}`;
+  const rand = crypto.randomBytes(3).toString("hex");
+
+  return `img_${ts}_${rand}${ext}`;
+}
+
+async function uploadToWebUpload({ mallId, fileName, mimeType, buffer }) {
+  const imageUrl = `${UPLOAD_DIR}/${fileName}`;
+  const uploadUrl =
+    process.env.CAFE24_UPLOAD_URL ||
+    `https://${mallId}.cafe24.com/disp/admin/ecfileupload/upload`;
+  const adminCookie = process.env.CAFE24_ADMIN_COOKIE || "";
+
+  if (!adminCookie) {
+    return {
+      uploaded: false,
+      uploadError: "CAFE24_ADMIN_COOKIE 환경변수가 설정되지 않았습니다.",
+      fileName,
+      uploadDir: UPLOAD_DIR,
+      imageUrl,
+    };
+  }
+
+  const form = new FormData();
+  const blob = new Blob([buffer], { type: mimeType || "application/octet-stream" });
+  form.append("upload_dir", UPLOAD_DIR);
+  form.append("directory", UPLOAD_DIR);
+  form.append("path", UPLOAD_DIR);
+  form.append("file", blob, fileName);
+  form.append("upload[]", blob, fileName);
+
+  const res = await fetch(uploadUrl, {
+    method: "POST",
+    headers: {
+      Cookie: adminCookie,
+      Referer: `https://${mallId}.cafe24.com/disp/admin/ecfileupload/main?type=download`,
+      "User-Agent": "Mozilla/5.0",
+    },
+    body: form,
+  });
+
+  const text = await res.text();
+  if (!res.ok) {
+    return {
+      uploaded: false,
+      uploadError: `업로드 요청 실패 (HTTP ${res.status}): ${text.slice(0, 180)}`,
+      fileName,
+      uploadDir: UPLOAD_DIR,
+      imageUrl,
+    };
+  }
+
+  return {
+    uploaded: true,
+    fileName,
+    uploadDir: UPLOAD_DIR,
+    imageUrl,
+  };
+}
+
 function normalizeTargetPath(rawPath, mallId = "ecudemo414557") {
   const val = String(rawPath || "").trim();
-  if (!val) {
-    return `/${mallId}.cafe24.com/img.html`;
-  }
+  if (!val) return `/${mallId}.cafe24.com/img.html`;
   if (/^https?:\/\//i.test(val)) {
     try {
       const u = new URL(val);
@@ -52,9 +138,7 @@ function normalizeTargetPath(rawPath, mallId = "ecudemo414557") {
     }
   }
   const clean = val.replace(/^\/+/, "");
-  if (clean.includes(".cafe24.com/")) {
-    return `/${clean}`;
-  }
+  if (clean.includes(".cafe24.com/")) return `/${clean}`;
   return `/${mallId}.cafe24.com/${clean}`;
 }
 
@@ -84,7 +168,7 @@ function readBody(req) {
     let raw = "";
     req.on("data", (chunk) => {
       raw += chunk;
-      if (raw.length > 5 * 1024 * 1024) {
+      if (raw.length > 15 * 1024 * 1024) {
         reject(new Error("Payload too large"));
       }
     });
@@ -102,9 +186,7 @@ function readBody(req) {
 
 async function exchangeCodeForToken(mallId, code) {
   if (!CLIENT_ID || !CLIENT_SECRET) {
-    throw new Error(
-      "CAFE24_CLIENT_ID 또는 CAFE24_CLIENT_SECRET 환경변수가 없습니다."
-    );
+    throw new Error("CAFE24_CLIENT_ID 또는 CAFE24_CLIENT_SECRET 환경변수가 없습니다.");
   }
 
   const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
@@ -133,9 +215,7 @@ async function exchangeCodeForToken(mallId, code) {
   }
 
   if (!res.ok || !json.access_token) {
-    throw new Error(
-      json.error_description || json.error || `OAuth Token HTTP ${res.status}`
-    );
+    throw new Error(json.error_description || json.error || `OAuth Token HTTP ${res.status}`);
   }
 
   tokenStore.set(mallId, {
@@ -163,10 +243,7 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    const parsedUrl = new URL(
-      req.url || "/",
-      `http://${req.headers.host || "localhost"}`
-    );
+    const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = parsedUrl.pathname;
     const query = parsedUrl.searchParams;
 
@@ -226,35 +303,44 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
-    if (req.method === "POST" && pathname === "/api/auth/token") {
-      const body = await readBody(req);
-      const mallId = body.mallId || body.mall_id || "ecudemo414557";
-      const accessToken = String(
-        body.accessToken || body.access_token || ""
-      ).trim();
-      const refreshToken = String(
-        body.refreshToken || body.refresh_token || ""
-      ).trim();
-      if (!accessToken) {
-        return sendJson(res, 400, {
-          ok: false,
-          error: "accessToken이 필요합니다.",
-        });
-      }
-      tokenStore.set(mallId, {
-        accessToken,
-        refreshToken,
-        updatedAt: new Date().toISOString(),
-      });
-      return sendJson(res, 200, { ok: true, connected: true, mallId });
-    }
-
     if (req.method === "GET" && pathname === "/api/auth/status") {
       const mallId = query.get("mall_id") || query.get("mallId") || "ecudemo414557";
       return sendJson(res, 200, {
         ok: true,
         connected: Boolean(getMallToken(mallId)),
         mallId,
+      });
+    }
+
+    if (req.method === "POST" && pathname === "/api/upload/image") {
+      const body = await readBody(req);
+      const mallId = body.mallId || body.mall_id || "ecudemo414557";
+      const originalName = String(body.fileName || "image.jpg");
+      const mimeType = String(body.mimeType || "image/jpeg");
+      const base64Data = String(body.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
+
+      if (!base64Data) {
+        return sendJson(res, 400, { ok: false, error: "업로드할 이미지 데이터가 없습니다." });
+      }
+
+      const buffer = Buffer.from(base64Data, "base64");
+      const randomFileName = makeRandomFileName(originalName, mimeType);
+      const result = await uploadToWebUpload({
+        mallId,
+        fileName: randomFileName,
+        mimeType,
+        buffer,
+      });
+
+      return sendJson(res, 200, {
+        ok: true,
+        mallId,
+        originalName,
+        newFileName: result.fileName,
+        uploadDir: result.uploadDir,
+        imageUrl: result.imageUrl,
+        uploaded: result.uploaded,
+        uploadError: result.uploadError || null,
       });
     }
 

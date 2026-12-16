@@ -7,7 +7,14 @@ const path = require("path");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
+app.use(
+  cors({
+    origin: true,
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "x-mall-id", "x-group-id"]
+  })
+);
+app.options("*", cors());
 app.use(express.json({ limit: "10mb" }));
 app.use(express.static(__dirname));
 
@@ -53,10 +60,6 @@ function getMallAccessToken(mallId) {
   return process.env[envKey] || process.env.CAFE24_ACCESS_TOKEN || "";
 }
 
-/**
- * 카페24 계정 쪽으로 이미지를 업로드하고 등록된 계정 URL을 반환합니다.
- * 환경변수 CAFE24_UPLOAD_URL 및 몰 토큰이 연결되어 있을 때 계정 URL을 반환합니다.
- */
 async function uploadFileToCafe24Account(mallId, filePath, filename) {
   const accessToken = getMallAccessToken(mallId);
   const uploadUrl = process.env.CAFE24_UPLOAD_URL || "";
@@ -93,6 +96,10 @@ async function uploadFileToCafe24Account(mallId, filePath, filename) {
     ""
   );
 }
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, status: "running" });
+});
 
 app.post("/api/account/register-image", runUploadAny, async (req, res) => {
   const uploadedFile =

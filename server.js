@@ -27,22 +27,24 @@ function isValidMallId(mallId) {
   return typeof mallId === 'string' && /^[a-z0-9-]+$/i.test(mallId.trim());
 }
 
-function isValidCafe24Hmac(query, secret) {
-  if (!secret || !query || typeof query.hmac !== 'string' || !query.hmac.trim()) {
+function isValidCafe24Hmac(req, secret) {
+  if (!secret || !req || !req.query || typeof req.query.hmac !== 'string' || !req.query.hmac.trim()) {
     return false;
   }
 
-  const pairs = Object.keys(query)
-    .filter((key) => key !== 'hmac')
-    .sort()
-    .map((key) => {
-      const val = Array.isArray(query[key]) ? query[key].join(',') : String(query[key]);
-      return `${key}=${val}`;
-    });
+  const rawQuery = (req.originalUrl || '').split('?')[1] || '';
+  if (!rawQuery) {
+    return false;
+  }
+
+  const pairs = rawQuery
+    .split('&')
+    .filter((part) => part && !part.startsWith('hmac='))
+    .sort();
 
   const message = pairs.join('&');
   const expected = crypto.createHmac('sha256', secret).update(message).digest('base64');
-  const actual = String(query.hmac).trim();
+  const actual = decodeURIComponent(String(req.query.hmac)).trim();
 
   const expectedBuf = Buffer.from(expected, 'utf8');
   const actualBuf = Buffer.from(actual, 'utf8');
@@ -72,7 +74,7 @@ function isSafeFilePath(filePath) {
 }
 
 app.get('/', (req, res) => {
-  if (!isValidCafe24Hmac(req.query, CLIENT_SECRET)) {
+  if (!isValidCafe24Hmac(req, CLIENT_SECRET)) {
     return res.status(401).send('유효하지 않은 앱 요청 서명(hmac)입니다.');
   }
 

@@ -2,8 +2,30 @@ const express = require("express");
 const cors = require("cors");
 
 const app = express();
-app.use(cors({ origin: true, credentials: false }));
-app.options("*", cors());
+
+app.use(
+  cors({
+    origin: "*",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Cafe24-Api-Version"],
+  })
+);
+app.use((req, res, next) => {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header(
+    "Access-Control-Allow-Methods",
+    "GET,POST,PUT,PATCH,DELETE,OPTIONS"
+  );
+  res.header(
+    "Access-Control-Allow-Headers",
+    "Content-Type,Authorization,X-Cafe24-Api-Version"
+  );
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+  return next();
+});
+
 app.use(express.json({ limit: "5mb" }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -34,10 +56,14 @@ function getMallToken(mallId) {
 
 async function exchangeCodeForToken(mallId, code) {
   if (!CLIENT_ID || !CLIENT_SECRET) {
-    throw new Error("CAFE24_CLIENT_ID 또는 CAFE24_CLIENT_SECRET 환경변수가 비어 있습니다.");
+    throw new Error(
+      "CAFE24_CLIENT_ID 또는 CAFE24_CLIENT_SECRET 환경변수가 비어 있습니다."
+    );
   }
 
-  const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
+  const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString(
+    "base64"
+  );
   const params = new URLSearchParams({
     grant_type: "authorization_code",
     code: String(code),
@@ -63,7 +89,9 @@ async function exchangeCodeForToken(mallId, code) {
   }
 
   if (!res.ok || !json.access_token) {
-    throw new Error(json.error_description || json.error || `OAuth Token HTTP ${res.status}`);
+    throw new Error(
+      json.error_description || json.error || `OAuth Token HTTP ${res.status}`
+    );
   }
 
   tokenStore.set(mallId, {
@@ -79,7 +107,7 @@ async function exchangeCodeForToken(mallId, code) {
 async function cafe24Request(mallId, method, path, body) {
   const token = getMallToken(mallId);
   if (!token) {
-    throw new Error("카페24 access_token이 없습니다. 먼저 OAuth 인증을 완료하세요.");
+    throw new Error("카페24 access_token이 없습니다.");
   }
 
   const res = await fetch(`https://${mallId}.cafe24api.com/api/v2${path}`, {
@@ -102,7 +130,9 @@ async function cafe24Request(mallId, method, path, body) {
 
   if (!res.ok) {
     const msg =
-      (json.error && json.error.message) || json.message || `Cafe24 API HTTP ${res.status}`;
+      (json.error && json.error.message) ||
+      json.message ||
+      `Cafe24 API HTTP ${res.status}`;
     throw new Error(msg);
   }
   return json;
@@ -126,7 +156,9 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
 
   if (sectionId) {
     const dataSectionRe = new RegExp(
-      `(<[^>]*data-section-id=["']${escapeRegExp(sectionId)}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
+      `(<[^>]*data-section-id=["']${escapeRegExp(
+        sectionId
+      )}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
       "i"
     );
     if (dataSectionRe.test(content)) {
@@ -134,7 +166,9 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
     }
 
     const idSectionRe = new RegExp(
-      `(<[^>]*\\bid=["']${escapeRegExp(sectionId)}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
+      `(<[^>]*\\bid=["']${escapeRegExp(
+        sectionId
+      )}["'][^>]*>)[\\s\\S]*?(<\\/[^>]+>)`,
       "i"
     );
     if (idSectionRe.test(content)) {
@@ -144,7 +178,9 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
 
   if (oldSrc) {
     const oldImgRe = new RegExp(
-      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(oldSrc)}["'][^>]*\\/?>`,
+      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(
+        oldSrc
+      )}["'][^>]*\\/?>`,
       "gi"
     );
     if (oldImgRe.test(content)) {
@@ -154,7 +190,9 @@ function replaceImageMarkup(sourceHtml, { sectionId, oldSrc, newSrc, html }) {
 
   if (newSrc) {
     const newImgRe = new RegExp(
-      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(newSrc)}["'][^>]*\\/?>`,
+      `<img\\b[^>]*(?:src|data-src)=["']${escapeRegExp(
+        newSrc
+      )}["'][^>]*\\/?>`,
       "gi"
     );
     if (newImgRe.test(content)) {
@@ -189,13 +227,16 @@ async function syncSkinFile(mallId, filePath, payload) {
   const fileData = await cafe24Request(
     mallId,
     "GET",
-    `/admin/themes/${mainTheme.skin_no}/files?filepath=${encodeURIComponent(normalizedPath)}`
+    `/admin/themes/${mainTheme.skin_no}/files?filepath=${encodeURIComponent(
+      normalizedPath
+    )}`
   );
 
   const fileObj = Array.isArray(fileData.files)
     ? fileData.files[0]
     : fileData.file || fileData;
-  const currentContent = (fileObj && (fileObj.content ?? fileObj.source)) || "";
+  const currentContent =
+    (fileObj && (fileObj.content ?? fileObj.source)) || "";
   const nextContent = replaceImageMarkup(currentContent, payload);
 
   await cafe24Request(mallId, "PUT", `/admin/themes/${mainTheme.skin_no}/files`, {

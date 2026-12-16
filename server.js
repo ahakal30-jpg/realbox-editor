@@ -1,121 +1,87 @@
-(() => {
-  if (window.__REALBOX_RUNTIME_LOADED__) return;
-  window.__REALBOX_RUNTIME_LOADED__ = true;
+const http = require("http");
+const { URL } = require("url");
 
-  const API_BASE = "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app";
-  const DEFAULT_MALL_ID = "realbox30";
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = "0.0.0.0";
 
-  function getMallId() {
-    try {
-      const srcEl = document.getElementById("dbj-runtime");
-      if (srcEl && srcEl.src) {
-        const u = new URL(srcEl.src, window.location.origin);
-        const qMall = u.searchParams.get("mall_id");
-        if (qMall) return qMall;
-      }
-      const pageParams = new URLSearchParams(window.location.search);
-      if (pageParams.get("mall_id")) return pageParams.get("mall_id");
-      if (window.CAFE24 && window.CAFE24.SHOP && window.CAFE24.SHOP.getMallID) {
-        return window.CAFE24.SHOP.getMallID();
-      }
-    } catch (_) {}
-    return DEFAULT_MALL_ID;
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type"
+  });
+  res.end(JSON.stringify(data));
+}
+
+async function exchangeToken(mallId, params) {
+  const clientId = process.env.CAFE24_CLIENT_ID || "fDU6TYLkd6VQpPhtQ2hXZH";
+  const clientSecret = process.env.CAFE24_CLIENT_SECRET || "";
+  if (!clientSecret) {
+    return { ok: false, message: "CAFE24_CLIENT_SECRET 환경변수가 없습니다." };
   }
 
-  function isVideoUrl(url) {
-    return /\.(mp4|webm|ogg)(\?|$)/i.test(String(url || ""));
-  }
+  const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+  const resp = await fetch(`https://${mallId}.cafe24api.com/api/v2/oauth/token`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${basic}`,
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    body: new URLSearchParams(params).toString()
+  });
 
-  function fetchWithTimeout(url, timeoutMs = 5000) {
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    return fetch(url, {
-      cache: "no-store",
-      signal: controller ? controller.signal : undefined
-    }).finally(() => {
-      if (timer) clearTimeout(timer);
-    });
-  }
+  const body = await resp.json().catch(() => ({}));
+  return { ok: resp.ok && Boolean(body.access_token), status: resp.status, data: body };
+}
 
-  async function ensureTokenConnection(mallId) {
-    try {
-      const res = await fetchWithTimeout(
-        `${API_BASE}/api/token-status?mall_id=${encodeURIComponent(mallId)}`,
-        4000
-      );
-      if (!res.ok) return { ok: false, connected: false };
-      const status = await res.json();
-      if (status && status.connected === false && status.refresh_token_expired === false) {
-        await fetchWithTimeout(`${API_BASE}/auth/refresh`, 4000).catch(() => null);
+const server = http.createServer(async (req, res) => {
+  try {
+    const parsed = new URL(req.url || "/", `http://${req.headers.host || `localhost:${PORT}`}`);
+    const pathname = parsed.pathname;
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type"
+      });
+      return res.end();
+    }
+
+    if (pathname === "/health" || pathname === "/") {
+      return sendJson(res, 200, { ok: true, service: "realbox-auth-connector" });
+    }
+
+    if (pathname === "/auth/callback") {
+      const mallId = parsed.searchParams.get("mall_id") || "ecudemo414557";
+      const code = parsed.searchParams.get("code") || "";
+      const redirectUri =
+        process.env.CAFE24_REDIRECT_URI ||
+        "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app/auth/callback";
+
+      if (!code) {
+        return sendJson(res, 200, { ok: true, mall_id: mallId, message: "callback ready" });
       }
-      return status;
-    } catch (_) {
-      return { ok: false, connected: false };
+
+      const tokenRes = await exchangeToken(mallId, {
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri
+      });
+      return sendJson(res, 200, { mall_id: mallId, ...tokenRes });
+    }
+
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not Found");
+  } catch (err) {
+    console.error("Connector error:", err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { ok: false, message: err.message });
     }
   }
+});
 
-  function renderGroupItems(selectorClass, groupData) {
-    const items = ((groupData && groupData.items) || []).filter(
-      (it) => it && it.active !== false && it.mediaUrl
-    );
-    if (!items.length) return;
-
-    const targets = document.querySelectorAll("." + CSS.escape(selectorClass));
-    if (!targets.length) return;
-
-    targets.forEach((container) => {
-      const frag = document.createDocumentFragment();
-      items.forEach((it) => {
-        const mediaEl = document.createElement(isVideoUrl(it.mediaUrl) ? "video" : "img");
-        mediaEl.src = it.mediaUrl;
-        mediaEl.style.width = "100%";
-        mediaEl.style.display = "block";
-
-        if (isVideoUrl(it.mediaUrl)) {
-          mediaEl.autoplay = true;
-          mediaEl.muted = true;
-          mediaEl.loop = true;
-          mediaEl.playsInline = true;
-        } else {
-          mediaEl.alt = it.text1 || "";
-          mediaEl.loading = "lazy";
-        }
-
-        if (it.linkUrl) {
-          const link = document.createElement("a");
-          link.href = it.linkUrl;
-          link.appendChild(mediaEl);
-          frag.appendChild(link);
-        } else {
-          frag.appendChild(mediaEl);
-        }
-      });
-      container.replaceChildren(frag);
-    });
-  }
-
-  async function run() {
-    const mallId = getMallId();
-    await ensureTokenConnection(mallId);
-
-    try {
-      const res = await fetchWithTimeout(
-        `${API_BASE}/api/data?mall_id=${encodeURIComponent(mallId)}&v=${Date.now()}`,
-        5000
-      );
-      if (!res.ok) return;
-      const groups = await res.json();
-      Object.entries(groups || {}).forEach(([cls, groupData]) => {
-        renderGroupItems(cls, groupData);
-      });
-    } catch (err) {
-      console.error("[Realbox Runtime] 데이터 연결 실패:", err);
-    }
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", run, { once: true });
-  } else {
-    run();
-  }
-})();
+server.listen(PORT, HOST, () => {
+  console.log(`Connector listening on ${HOST}:${PORT}`);
+});

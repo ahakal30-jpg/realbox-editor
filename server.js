@@ -27,21 +27,21 @@ function getMallToken(mallId) {
   return "";
 }
 
+function setCorsHeaders(res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Cafe24-Api-Version");
+}
+
 function sendJson(res, statusCode, data) {
-  res.writeHead(statusCode, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Cafe24-Api-Version",
-  });
+  setCorsHeaders(res);
+  res.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(data));
 }
 
 function sendHtml(res, statusCode, html) {
-  res.writeHead(statusCode, {
-    "Content-Type": "text/html; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
-  });
+  setCorsHeaders(res);
+  res.writeHead(statusCode, { "Content-Type": "text/html; charset=utf-8" });
   res.end(html);
 }
 
@@ -72,7 +72,7 @@ async function exchangeCodeForToken(mallId, code) {
   }
 
   const basicAuth = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64");
-  const params = new URLSearchParams({
+  const body = new URLSearchParams({
     grant_type: "authorization_code",
     code: String(code),
     redirect_uri: REDIRECT_URI,
@@ -85,7 +85,7 @@ async function exchangeCodeForToken(mallId, code) {
       "Content-Type": "application/x-www-form-urlencoded",
       "X-Cafe24-Api-Version": CAFE24_API_VERSION,
     },
-    body: params,
+    body,
   });
 
   const text = await res.text();
@@ -249,11 +249,8 @@ async function syncSkinFile(mallId, filePath, payload) {
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Cafe24-Api-Version",
-      });
+      setCorsHeaders(res);
+      res.writeHead(204);
       return res.end();
     }
 
@@ -298,6 +295,7 @@ const server = http.createServer(async (req, res) => {
         `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
         `&scope=${encodeURIComponent(scope)}`;
 
+      setCorsHeaders(res);
       res.writeHead(302, { Location: authUrl });
       return res.end();
     }

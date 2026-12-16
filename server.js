@@ -12,18 +12,26 @@ const REDIRECT_URI =
 const sectionsStore = new Map();
 const tokenStore = new Map();
 
-if (process.env.CAFE24_ACCESS_TOKEN) {
-  tokenStore.set("ecudemo414557", {
-    accessToken: process.env.CAFE24_ACCESS_TOKEN,
-    refreshToken: process.env.CAFE24_REFRESH_TOKEN || "",
-    updatedAt: new Date().toISOString(),
-  });
+function hydrateEnvTokens() {
+  const mallId = process.env.CAFE24_MALL_ID || "ecudemo414557";
+  if (process.env.CAFE24_ACCESS_TOKEN) {
+    tokenStore.set(mallId, {
+      accessToken: process.env.CAFE24_ACCESS_TOKEN,
+      refreshToken: process.env.CAFE24_REFRESH_TOKEN || "",
+      updatedAt: new Date().toISOString(),
+    });
+  }
 }
 
+hydrateEnvTokens();
+
 function getMallToken(mallId) {
-  const entry = tokenStore.get(mallId);
+  const targetMall = mallId || "ecudemo414557";
+  const entry = tokenStore.get(targetMall);
   if (entry && entry.accessToken) return entry.accessToken;
-  if (process.env.CAFE24_ACCESS_TOKEN) return process.env.CAFE24_ACCESS_TOKEN;
+  if (process.env.CAFE24_ACCESS_TOKEN && targetMall === (process.env.CAFE24_MALL_ID || "ecudemo414557")) {
+    return process.env.CAFE24_ACCESS_TOKEN;
+  }
   return "";
 }
 

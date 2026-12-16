@@ -11,11 +11,11 @@ const MAX_BODY_BYTES = 15 * 1024 * 1024;
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-process.on("uncaughtException", (err) => {
+process.on("uncaughtException", function (err) {
   console.error("uncaughtException:", err);
 });
 
-process.on("unhandledRejection", (err) => {
+process.on("unhandledRejection", function (err) {
   console.error("unhandledRejection:", err);
 });
 
@@ -23,7 +23,7 @@ function readDb() {
   if (!fs.existsSync(DATA_FILE)) return {};
   try {
     return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-  } catch (_) {
+  } catch (e) {
     return {};
   }
 }
@@ -32,49 +32,48 @@ function writeDb(data) {
   fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), "utf8");
 }
 
-function setCorsHeaders(res) {
+function setCors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 }
 
-function sendJson(res, statusCode, payload) {
-  setCorsHeaders(res);
+function sendJson(res, statusCode, body) {
+  setCors(res);
   res.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(payload));
+  res.end(JSON.stringify(body));
 }
 
-function readBody(req) {
-  return new Promise((resolve, reject) => {
+function readRawBody(req) {
+  return new Promise(function (resolve, reject) {
     const chunks = [];
-    let size = 0;
-    req.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        reject(new Error("요청 본문이 15MB를 초과했습니다."));
+    let bytes = 0;
+    req.on("data", function (chunk) {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) {
+        reject(new Error("Payload too large"));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("end", function () {
+      resolve(Buffer.concat(chunks));
+    });
     req.on("error", reject);
   });
 }
 
-function getMime(filePath) {
+function getContentType(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  const mimeMap = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".svg": "image/svg+xml",
-    ".mp4": "video/mp4",
-    ".webm": "video/webm"
-  };
-  return mimeMap[ext] || "application/octet-stream";
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".svg") return "image/svg+xml";
+  if (ext === ".mp4") return "video/mp4";
+  if (ext === ".webm") return "video/webm";
+  return "application/octet-stream";
 }
 
 function getOrigin(req) {
@@ -83,9 +82,14 @@ function getOrigin(req) {
   return proto + "://" + host;
 }
 
-function renderEditorHtml(mallId, shopNo) {
-  const safeMall = JSON.stringify(mallId);
-  const safeShop = JSON.stringify(shopNo);
+function isVideoUrl(url) {
+  const clean = String(url || "").split("?")[0].toLowerCase();
+  return clean.endsWith(".mp4") || clean.endsWith(".webm") || clean.endsWith(".ogg");
+}
+
+function createEditorHtml(mallId, shopNo) {
+  const mallJson = JSON.stringify(String(mallId || "ecudemo414557"));
+  const shopJson = JSON.stringify(String(shopNo || "1"));
 
   return [
     "<!doctype html>",
@@ -131,109 +135,368 @@ function renderEditorHtml(mallId, shopNo) {
     "    <div id=\"log\">썸네일을 눌러 파일을 업로드하고 [저장 완료]를 누르세요.</div>",
     "  </div>",
     "  <script>",
-    "    const MALL_ID = " + safeMall + ";",
-    "    const SHOP_NO = " + safeShop + ";",
-    "    document.getElementById(\"mallText\").textContent = MALL_ID;",
-    "    document.getElementById(\"shopText\").textContent = SHOP_NO;",
-    "    const groupsArea = document.getElementById(\"groupsArea\");",
-    "    const logEl = document.getElementById(\"log\");",
-    "    const videoRe = /\\.(mp4|webm|ogg)(\\?|$)/i;",
+    "    (function () {",
+    "      var MALL_ID = " + mallJson + ";",
+    "      var SHOP_NO = " + shopJson + ";",
+    "      document.getElementById(\"mallText\").textContent = MALL_ID;",
+    "      document.getElementById(\"shopText\").textContent = SHOP_NO;",
+    "      var groupsArea = document.getElementById(\"groupsArea\");",
+    "      var logEl = document.getElementById(\"log\");",
     "",
-    "    function setThumb(thumb, url, idx) {",
-    "      thumb.textContent = \"\";",
-    "      const badge = document.createElement(\"span\");",
-    "      badge.className = \"badge\";",
-    "      badge.textContent = String(idx);",
-    "      thumb.appendChild(badge);",
-    "      if (!url) {",
-    "        const hint = document.createElement(\"span\");",
-    "        hint.style.fontSize = \"11px\";",
-    "        hint.style.color = \"#6b7280\";",
-    "        hint.textContent = \"업로드\";",
-    "        thumb.appendChild(hint);",
-    "        return;",
+    "      function checkVideo(url) {",
+    "        var clean = String(url || \"\").split(\"?\")[0].toLowerCase();",
+    "        return clean.endsWith(\".mp4\") || clean.endsWith(\".webm\") || clean.endsWith(\".ogg\");",
     "      }",
-    "      if (videoRe.test(url)) {",
-    "        const vid = document.createElement(\"video\");",
-    "        vid.src = url; vid.muted = true; vid.autoplay = true; vid.loop = true; vid.playsInline = true;",
-    "        thumb.appendChild(vid);",
-    "      } else {",
-    "        const img = document.createElement(\"img\");",
-    "        img.src = url; img.alt = \"\";",
-    "        thumb.appendChild(img);",
-    "      }",
-    "    }",
     "",
-    "    function createRow(idx) {",
-    "      const row = document.createElement(\"div\");",
-    "      row.className = \"row\";",
-    "      const moveBox = document.createElement(\"div\");",
-    "      moveBox.className = \"move-btns\";",
-    "      const upBtn = document.createElement(\"button\"); upBtn.type = \"button\"; upBtn.textContent = \"▲\";",
-    "      const downBtn = document.createElement(\"button\"); downBtn.type = \"button\"; downBtn.textContent = \"▼\";",
-    "      moveBox.append(upBtn, downBtn);",
-    "",
-    "      const thumb = document.createElement(\"div\");",
-    "      thumb.className = \"thumb\";",
-    "      thumb.title = \"클릭해서 파일 업로드\";",
-    "",
-    "      const fileInput = document.createElement(\"input\");",
-    "      fileInput.type = \"file\";",
-    "      fileInput.accept = \"image/*,video/mp4,video/webm\";",
-    "      fileInput.style.display = \"none\";",
-    "",
-    "      const inputsBox = document.createElement(\"div\");",
-    "      inputsBox.className = \"inputs\";",
-    "      const mediaInput = document.createElement(\"input\"); mediaInput.type = \"text\"; mediaInput.placeholder = \"이미지 / 영상 URL (업로드 시 자동 입력)\";",
-    "      const linkInput = document.createElement(\"input\"); linkInput.type = \"text\"; linkInput.placeholder = \"링크 URL\";",
-    "      const text1Input = document.createElement(\"input\"); text1Input.type = \"text\"; text1Input.placeholder = \"텍스트 1\";",
-    "      const text2Input = document.createElement(\"input\"); text2Input.type = \"text\"; text2Input.placeholder = \"텍스트 2\";",
-    "      inputsBox.append(mediaInput, linkInput, text1Input, text2Input);",
-    "",
-    "      const optsBox = document.createElement(\"div\");",
-    "      optsBox.className = \"opts\";",
-    "      const activeLabel = document.createElement(\"label\");",
-    "      const activeChk = document.createElement(\"input\"); activeChk.type = \"checkbox\"; activeChk.checked = true;",
-    "      activeLabel.append(activeChk, \" 노출(ON)\");",
-    "      optsBox.appendChild(activeLabel);",
-    "",
-    "      const delBtn = document.createElement(\"button\"); delBtn.type = \"button\"; delBtn.textContent = \"✕\";",
-    "",
-    "      row.append(moveBox, thumb, fileInput, inputsBox, optsBox, delBtn);",
-    "      setThumb(thumb, \"\", idx);",
-    "",
-    "      thumb.addEventListener(\"click\", () => fileInput.click());",
-    "      fileInput.addEventListener(\"change\", (e) => {",
-    "        const file = e.target.files && e.target.files[0];",
-    "        if (!file) return;",
-    "        if (file.size > 10 * 1024 * 1024) {",
-    "          logEl.textContent = \"10MB 이하 파일만 업로드해 주세요.\";",
+    "      function setThumb(thumb, url, idx) {",
+    "        thumb.textContent = \"\";",
+    "        var badge = document.createElement(\"span\");",
+    "        badge.className = \"badge\";",
+    "        badge.textContent = String(idx);",
+    "        thumb.appendChild(badge);",
+    "        if (!url) {",
+    "          var hint = document.createElement(\"span\");",
+    "          hint.style.fontSize = \"11px\";",
+    "          hint.style.color = \"#6b7280\";",
+    "          hint.textContent = \"업로드\";",
+    "          thumb.appendChild(hint);",
     "          return;",
     "        }",
-    "        logEl.textContent = \"업로드 중...\";",
-    "        const reader = new FileReader();",
-    "        reader.onload = async () => {",
-    "          try {",
-    "            const res = await fetch(\"/api/upload\", {",
+    "        if (checkVideo(url)) {",
+    "          var vid = document.createElement(\"video\");",
+    "          vid.src = url;",
+    "          vid.muted = true;",
+    "          vid.autoplay = true;",
+    "          vid.loop = true;",
+    "          vid.playsInline = true;",
+    "          thumb.appendChild(vid);",
+    "        } else {",
+    "          var img = document.createElement(\"img\");",
+    "          img.src = url;",
+    "          img.alt = \"\";",
+    "          thumb.appendChild(img);",
+    "        }",
+    "      }",
+    "",
+    "      function createRow(idx) {",
+    "        var row = document.createElement(\"div\");",
+    "        row.className = \"row\";",
+    "",
+    "        var moveBox = document.createElement(\"div\");",
+    "        moveBox.className = \"move-btns\";",
+    "        var upBtn = document.createElement(\"button\");",
+    "        upBtn.type = \"button\";",
+    "        upBtn.textContent = \"▲\";",
+    "        var downBtn = document.createElement(\"button\");",
+    "        downBtn.type = \"button\";",
+    "        downBtn.textContent = \"▼\";",
+    "        moveBox.appendChild(upBtn);",
+    "        moveBox.appendChild(downBtn);",
+    "",
+    "        var thumb = document.createElement(\"div\");",
+    "        thumb.className = \"thumb\";",
+    "        thumb.title = \"클릭해서 파일 업로드\";",
+    "",
+    "        var fileInput = document.createElement(\"input\");",
+    "        fileInput.type = \"file\";",
+    "        fileInput.accept = \"image/*,video/mp4,video/webm\";",
+    "        fileInput.style.display = \"none\";",
+    "",
+    "        var inputsBox = document.createElement(\"div\");",
+    "        inputsBox.className = \"inputs\";",
+    "        var mediaInput = document.createElement(\"input\");",
+    "        mediaInput.type = \"text\";",
+    "        mediaInput.placeholder = \"이미지 / 영상 URL (업로드 시 자동 입력)\";",
+    "        var linkInput = document.createElement(\"input\");",
+    "        linkInput.type = \"text\";",
+    "        linkInput.placeholder = \"링크 URL\";",
+    "        var text1Input = document.createElement(\"input\");",
+    "        text1Input.type = \"text\";",
+    "        text1Input.placeholder = \"텍스트 1\";",
+    "        var text2Input = document.createElement(\"input\");",
+    "        text2Input.type = \"text\";",
+    "        text2Input.placeholder = \"텍스트 2\";",
+    "        inputsBox.appendChild(mediaInput);",
+    "        inputsBox.appendChild(linkInput);",
+    "        inputsBox.appendChild(text1Input);",
+    "        inputsBox.appendChild(text2Input);",
+    "",
+    "        var optsBox = document.createElement(\"div\");",
+    "        optsBox.className = \"opts\";",
+    "        var activeLabel = document.createElement(\"label\");",
+    "        var activeChk = document.createElement(\"input\");",
+    "        activeChk.type = \"checkbox\";",
+    "        activeChk.checked = true;",
+    "        activeLabel.appendChild(activeChk);",
+    "        activeLabel.appendChild(document.createTextNode(\" 노출(ON)\"));",
+    "        optsBox.appendChild(activeLabel);",
+    "",
+    "        var delBtn = document.createElement(\"button\");",
+    "        delBtn.type = \"button\";",
+    "        delBtn.textContent = \"✕\";",
+    "",
+    "        row.appendChild(moveBox);",
+    "        row.appendChild(thumb);",
+    "        row.appendChild(fileInput);",
+    "        row.appendChild(inputsBox);",
+    "        row.appendChild(optsBox);",
+    "        row.appendChild(delBtn);",
+    "        setThumb(thumb, \"\", idx);",
+    "",
+    "        thumb.addEventListener(\"click\", function () { fileInput.click(); });",
+    "        fileInput.addEventListener(\"change\", function (e) {",
+    "          var file = e.target.files && e.target.files[0];",
+    "          if (!file) return;",
+    "          if (file.size > 10 * 1024 * 1024) {",
+    "            logEl.textContent = \"10MB 이하 파일만 업로드해 주세요.\";",
+    "            return;",
+    "          }",
+    "          logEl.textContent = \"업로드 중...\";",
+    "          var reader = new FileReader();",
+    "          reader.onload = function () {",
+    "            fetch(\"/api/upload\", {",
     "              method: \"POST\",",
     "              headers: { \"Content-Type\": \"application/json\" },",
     "              body: JSON.stringify({ filename: file.name, dataUrl: reader.result })",
-    "            });",
-    "            const data = await res.json();",
-    "            if (data.ok && data.url) {",
-    "              mediaInput.value = data.url;",
-    "              setThumb(thumb, data.url, idx);",
-    "              logEl.textContent = \"업로드 완료: \" + data.url;",
-    "            } else {",
-    "              logEl.textContent = \"업로드 실패: \" + JSON.stringify(data);",
-    "            }",
-    "          } catch (err) {",
-    "            logEl.textContent = \"업로드 오류: \" + err.message;",
-    "          }",
-    "        };",
-    "        reader.readAsDataURL(file);",
-    "      });",
+    "            })",
+    "              .then(function (res) { return res.json(); })",
+    "              .then(function (data) {",
+    "                if (data.ok && data.url) {",
+    "                  mediaInput.value = data.url;",
+    "                  setThumb(thumb, data.url, idx);",
+    "                  logEl.textContent = \"업로드 완료: \" + data.url;",
+    "                } else {",
+    "                  logEl.textContent = \"업로드 실패: \" + JSON.stringify(data);",
+    "                }",
+    "              })",
+    "              .catch(function (err) {",
+    "                logEl.textContent = \"업로드 오류: \" + err.message;",
+    "              });",
+    "          };",
+    "          reader.readAsDataURL(file);",
+    "        });",
     "",
-    "      mediaInput.addEventListener(\"input\", () => setThumb(thumb, mediaInput.value.trim(), idx));",
-    "      upBtn.addEventListener(\"click\", () => { if (row.previousElementSibling) row.parentElement.insertBefore(row, row.previousElementSibling); });",
-    "      downBtn.addEventListener(\"click\", () => { if (row.nextElementSibling) row
+    "        mediaInput.addEventListener(\"input\", function () { setThumb(thumb, mediaInput.value.trim(), idx); });",
+    "        upBtn.addEventListener(\"click\", function () {",
+    "          if (row.previousElementSibling) row.parentElement.insertBefore(row, row.previousElementSibling);",
+    "        });",
+    "        downBtn.addEventListener(\"click\", function () {",
+    "          if (row.nextElementSibling) row.parentElement.insertBefore(row.nextElementSibling, row);",
+    "        });",
+    "        delBtn.addEventListener(\"click\", function () { row.remove(); });",
+    "",
+    "        row._getData = function () {",
+    "          return {",
+    "            mediaUrl: mediaInput.value.trim(),",
+    "            linkUrl: linkInput.value.trim(),",
+    "            text1: text1Input.value.trim(),",
+    "            text2: text2Input.value.trim(),",
+    "            active: activeChk.checked",
+    "          };",
+    "        };",
+    "        return row;",
+    "      }",
+    "",
+    "      function createGroup(defaultClass) {",
+    "        var card = document.createElement(\"div\");",
+    "        card.className = \"group-card\";",
+    "",
+    "        var head = document.createElement(\"div\");",
+    "        head.className = \"group-head\";",
+    "        var title = document.createElement(\"strong\");",
+    "        title.textContent = \"새 이미지 배너 그룹\";",
+    "        var clsInput = document.createElement(\"input\");",
+    "        clsInput.type = \"text\";",
+    "        clsInput.value = defaultClass;",
+    "        clsInput.placeholder = \"Class\";",
+    "        var copyBtn = document.createElement(\"button\");",
+    "        copyBtn.type = \"button\";",
+    "        copyBtn.textContent = \"코드복사\";",
+    "        var addBtn = document.createElement(\"button\");",
+    "        addBtn.type = \"button\";",
+    "        addBtn.textContent = \"+ 추가\";",
+    "        var delGroupBtn = document.createElement(\"button\");",
+    "        delGroupBtn.type = \"button\";",
+    "        delGroupBtn.textContent = \"삭제\";",
+    "        var saveBtn = document.createElement(\"button\");",
+    "        saveBtn.type = \"button\";",
+    "        saveBtn.className = \"primary\";",
+    "        saveBtn.textContent = \"저장 완료\";",
+    "",
+    "        head.appendChild(title);",
+    "        head.appendChild(clsInput);",
+    "        head.appendChild(copyBtn);",
+    "        head.appendChild(addBtn);",
+    "        head.appendChild(delGroupBtn);",
+    "        head.appendChild(saveBtn);",
+    "",
+    "        var rowsWrap = document.createElement(\"div\");",
+    "        rowsWrap.appendChild(createRow(1));",
+    "        card.appendChild(head);",
+    "        card.appendChild(rowsWrap);",
+    "",
+    "        addBtn.addEventListener(\"click\", function () {",
+    "          rowsWrap.appendChild(createRow(rowsWrap.children.length + 1));",
+    "        });",
+    "        copyBtn.addEventListener(\"click\", function () {",
+    "          var cls = clsInput.value.trim() || \"realbox_banner_01\";",
+    "          var snippet = \"<div class=\\\"\" + cls + \"\\\"></div>\";",
+    "          if (navigator.clipboard) navigator.clipboard.writeText(snippet);",
+    "          logEl.textContent = \"스킨 삽입 코드 복사됨: \" + snippet;",
+    "        });",
+    "        delGroupBtn.addEventListener(\"click\", function () { card.remove(); });",
+    "        saveBtn.addEventListener(\"click\", function () {",
+    "          var group = clsInput.value.trim();",
+    "          var items = Array.prototype.slice.call(rowsWrap.children).map(function (r) { return r._getData(); });",
+    "          fetch(\"/api/save\", {",
+    "            method: \"POST\",",
+    "            headers: { \"Content-Type\": \"application/json\" },",
+    "            body: JSON.stringify({ mall_id: MALL_ID, group: group, items: items })",
+    "          })",
+    "            .then(function (res) { return res.json(); })",
+    "            .then(function (data) {",
+    "              logEl.textContent = \"저장 완료:\\n\" + JSON.stringify(data, null, 2);",
+    "            })",
+    "            .catch(function (err) {",
+    "              logEl.textContent = \"저장 오류: \" + err.message;",
+    "            });",
+    "        });",
+    "        return card;",
+    "      }",
+    "",
+    "      document.getElementById(\"addGroupBtn\").addEventListener(\"click\", function () {",
+    "        var nextIdx = groupsArea.children.length + 1;",
+    "        groupsArea.appendChild(createGroup(\"realbox_banner_0\" + nextIdx));",
+    "      });",
+    "      document.getElementById(\"copyScriptBtn\").addEventListener(\"click\", function () {",
+    "        var tag = \"<script src=\\\"\" + window.location.origin + \"/loader.js?mall_id=\" + encodeURIComponent(MALL_ID) + \"\\\" defer></script>\";",
+    "        if (navigator.clipboard) navigator.clipboard.writeText(tag);",
+    "        logEl.textContent = \"필수 스크립트 복사됨:\\n\" + tag;",
+    "      });",
+    "      groupsArea.appendChild(createGroup(\"realbox_banner_01\"));",
+    "    })();",
+    "  </script>",
+    "</body>",
+    "</html>"
+  ].join("\n");
+}
+
+function createLoaderJs(origin, mallId) {
+  return [
+    "(function () {",
+    "  var baseUrl = " + JSON.stringify(origin) + ";",
+    "  var mallId = " + JSON.stringify(mallId) + ";",
+    "  function checkVideo(url) {",
+    "    var clean = String(url || \"\").split(\"?\")[0].toLowerCase();",
+    "    return clean.endsWith(\".mp4\") || clean.endsWith(\".webm\") || clean.endsWith(\".ogg\");",
+    "  }",
+    "  fetch(baseUrl + \"/api/data?mall_id=\" + encodeURIComponent(mallId) + \"&v=\" + Date.now())",
+    "    .then(function (r) { return r.json(); })",
+    "    .then(function (groups) {",
+    "      Object.keys(groups || {}).forEach(function (cls) {",
+    "        var gData = groups[cls] || {};",
+    "        var targets = document.querySelectorAll(\".\" + CSS.escape(cls));",
+    "        if (!targets.length) return;",
+    "        var activeItems = (gData.items || []).filter(function (it) { return it.active && it.mediaUrl; });",
+    "        if (!activeItems.length) return;",
+    "        targets.forEach(function (el) {",
+    "          var frag = document.createDocumentFragment();",
+    "          activeItems.forEach(function (it) {",
+    "            var isVideo = checkVideo(it.mediaUrl);",
+    "            var media = document.createElement(isVideo ? \"video\" : \"img\");",
+    "            media.src = it.mediaUrl;",
+    "            media.style.width = \"100%\";",
+    "            if (isVideo) {",
+    "              media.autoplay = true;",
+    "              media.muted = true;",
+    "              media.loop = true;",
+    "              media.playsInline = true;",
+    "            } else {",
+    "              media.alt = it.text1 || \"\";",
+    "            }",
+    "            if (it.linkUrl) {",
+    "              var a = document.createElement(\"a\");",
+    "              a.href = it.linkUrl;",
+    "              a.appendChild(media);",
+    "              frag.appendChild(a);",
+    "            } else {",
+    "              frag.appendChild(media);",
+    "            }",
+    "          });",
+    "          el.replaceChildren(frag);",
+    "        });",
+    "      });",
+    "    })",
+    "    .catch(function (err) { console.error(\"Realbox loader error:\", err); });",
+    "})();"
+  ].join("\n");
+}
+
+const server = http.createServer(function (req, res) {
+  Promise.resolve().then(async function () {
+    const parsedUrl = new URL(req.url || "/", "http://" + (req.headers.host || ("localhost:" + PORT)));
+    const pathname = parsedUrl.pathname;
+
+    if (req.method === "OPTIONS") {
+      setCors(res);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (pathname === "/health") {
+      sendJson(res, 200, { ok: true, status: "healthy" });
+      return;
+    }
+
+    if (pathname === "/auth/callback") {
+      sendJson(res, 200, {
+        ok: true,
+        message: "OAuth callback received",
+        code: parsedUrl.searchParams.get("code") || null,
+        state: parsedUrl.searchParams.get("state") || null
+      });
+      return;
+    }
+
+    if (pathname === "/uploads/" || pathname.indexOf("/uploads/") === 0) {
+      const safeName = path.basename(pathname);
+      const filePath = path.join(UPLOAD_DIR, safeName);
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Not found");
+        return;
+      }
+      setCors(res);
+      res.writeHead(200, { "Content-Type": getContentType(filePath) });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/") {
+      const mallId = parsedUrl.searchParams.get("mall_id") || "ecudemo414557";
+      const shopNo = parsedUrl.searchParams.get("shop_no") || "1";
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(createEditorHtml(mallId, shopNo));
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/loader.js") {
+      const mallId = parsedUrl.searchParams.get("mall_id") || "ecudemo414557";
+      const origin = getOrigin(req);
+      setCors(res);
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+      res.end(createLoaderJs(origin, mallId));
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/api/upload") {
+      const raw = await readRawBody(req);
+      const body = JSON.parse(raw.toString("utf8") || "{}");
+      const dataUrl = body.dataUrl || "";
+      const commaIdx = dataUrl.indexOf(",");
+      if (dataUrl.indexOf("data:") !== 0 || commaIdx === -1) {
+        sendJson(res, 400, { ok: false, message: "유효한 파일 데이터가 없습니다." });
+        return;
+      }
+      const metaPart

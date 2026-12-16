@@ -85,18 +85,31 @@ async function uploadFileToCafe24Account(mallId, filePath, filename, groupId = "
   }
 
   const fileBuffer = await fs.promises.readFile(filePath);
-  const form = new FormData();
-  form.append("file", new Blob([fileBuffer]), filename);
-  form.append("mall_id", mallId);
-  form.append("group_id", groupId);
+  const base64Image = fileBuffer.toString("base64");
+  const publicBaseUrl = (
+    process.env.PUBLIC_BASE_URL ||
+    "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app"
+  ).replace(/\/+$/, "");
+  const publicUrl = `${publicBaseUrl}/uploads/${encodeURIComponent(filename)}`;
 
   const response = await fetch(uploadUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
       "X-Cafe24-Mall-Id": mallId
     },
-    body: form
+    body: JSON.stringify({
+      shop_no: 1,
+      requests: [
+        {
+          image: publicUrl,
+          base64: base64Image,
+          filename,
+          group_id: groupId
+        }
+      ]
+    })
   });
 
   if (!response.ok) {
@@ -111,6 +124,7 @@ async function uploadFileToCafe24Account(mallId, filePath, filename, groupId = "
     result.url ||
     result.image?.url ||
     result.images?.[0]?.url ||
+    result.images?.[0]?.image ||
     ""
   );
 }

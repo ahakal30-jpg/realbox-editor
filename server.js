@@ -60,21 +60,36 @@ function writeAllData(data) {
 }
 
 function getMallAccessToken(mallId) {
-  const envKey = `CAFE24_TOKEN_${mallId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+  const envKey = `CAFE24_TOKEN_${sanitizeSegment(mallId, "ecudemo414557")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "_")}`;
   return process.env[envKey] || process.env.CAFE24_ACCESS_TOKEN || "";
 }
 
-async function uploadFileToCafe24Account(mallId, filePath, filename) {
-  const accessToken = getMallAccessToken(mallId);
-  const uploadUrl = process.env.CAFE24_UPLOAD_URL || "";
+function getCafe24UploadUrl(mallId) {
+  const safeMallId = sanitizeSegment(mallId, "ecudemo414557");
+  if (process.env.CAFE24_UPLOAD_URL_TEMPLATE) {
+    return process.env.CAFE24_UPLOAD_URL_TEMPLATE.replace(/\{mall_id\}/gi, safeMallId);
+  }
+  if (process.env.CAFE24_UPLOAD_URL) {
+    return process.env.CAFE24_UPLOAD_URL.replace(/ecudemo414557/g, safeMallId);
+  }
+  return `https://${safeMallId}.cafe24api.com/api/v2/admin/products/images`;
+}
 
-  if (!accessToken || !uploadUrl) {
+async function uploadFileToCafe24Account(mallId, filePath, filename, groupId = "dbj_banner_01") {
+  const accessToken = getMallAccessToken(mallId);
+  const uploadUrl = getCafe24UploadUrl(mallId);
+
+  if (!accessToken) {
     return "";
   }
 
   const fileBuffer = await fs.promises.readFile(filePath);
   const form = new FormData();
   form.append("file", new Blob([fileBuffer]), filename);
+  form.append("mall_id", mallId);
+  form.append("group_id", groupId);
 
   const response = await fetch(uploadUrl, {
     method: "POST",
@@ -127,7 +142,8 @@ app.post("/api/account/register-image", runUploadAny, async (req, res) => {
     const accountUrl = await uploadFileToCafe24Account(
       mallId,
       uploadedFile.path,
-      uploadedFile.filename
+      uploadedFile.filename,
+      groupId
     );
 
     if (!accountUrl) {
@@ -158,42 +174,4 @@ app.post("/api/account/register-image", runUploadAny, async (req, res) => {
 
 app.get("/api/banners", (req, res) => {
   const mallId = sanitizeSegment(req.query?.mall_id, "ecudemo414557");
-  const groupId = sanitizeSegment(req.query?.group_id, "dbj_banner_01");
-  const allData = readAllData();
-  const list = allData?.[mallId]?.[groupId] || [];
-
-  return res.json({
-    ok: true,
-    mall_id: mallId,
-    group_id: groupId,
-    banners: list
-  });
-});
-
-app.post("/api/banners", (req, res) => {
-  const mallId = sanitizeSegment(
-    req.headers["x-mall-id"] || req.body?.mall_id,
-    "ecudemo414557"
-  );
-  const groupId = sanitizeSegment(
-    req.headers["x-group-id"] || req.body?.group_id,
-    "dbj_banner_01"
-  );
-  const banners = Array.isArray(req.body?.banners) ? req.body.banners : [];
-
-  const allData = readAllData();
-  if (!allData[mallId]) allData[mallId] = {};
-  allData[mallId][groupId] = banners;
-  writeAllData(allData);
-
-  return res.json({
-    ok: true,
-    mall_id: mallId,
-    group_id: groupId,
-    count: banners.length
-  });
-});
-
-app.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
-});
+  const groupId = sanitize

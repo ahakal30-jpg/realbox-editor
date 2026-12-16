@@ -84,12 +84,18 @@ async function uploadFileToCafe24Account(mallId, filePath, filename, groupId = "
     return "";
   }
 
-  const fileBuffer = await fs.promises.readFile(filePath);
-  const base64Image = fileBuffer.toString("base64");
   const publicBaseUrl = (
     process.env.PUBLIC_BASE_URL ||
     "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app"
   ).replace(/\/+$/, "");
+
+  // 상품 권한(403) 없이 디자인/스킨 에디터에서 바로 쓸 수 있도록 서버 호스팅 이미지 URL 반환
+  if (!uploadUrl || uploadUrl.includes("/api/v2/admin/products/")) {
+    return `${publicBaseUrl}/uploads/${encodeURIComponent(filename)}`;
+  }
+
+  const fileBuffer = await fs.promises.readFile(filePath);
+  const base64Image = fileBuffer.toString("base64");
   const publicUrl = `${publicBaseUrl}/uploads/${encodeURIComponent(filename)}`;
 
   const response = await fetch(uploadUrl, {
@@ -122,7 +128,6 @@ async function uploadFileToCafe24Account(mallId, filePath, filename, groupId = "
     result.accountUrl ||
     result.imageUrl ||
     result.url ||
-    result.image?.url ||
     result.images?.[0]?.url ||
     result.images?.[0]?.image ||
     ""
@@ -259,8 +264,6 @@ app.post("/api/account/register-image", runUploadAny, async (req, res) => {
       ok: false,
       error: err.message || "계정 이미지 등록 중 오류가 발생했습니다."
     });
-  } finally {
-    fs.promises.unlink(uploadedFile.path).catch(() => {});
   }
 });
 

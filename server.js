@@ -93,7 +93,6 @@ async function uploadFileToCafe24Account(mallId, filePath, filename, groupId = "
     "https://extraordinary-enthusiasm-production-2f35bdc8.up.railway.app"
   ).replace(/\/+$/, "");
 
-  // 상품 권한(403) 없이 디자인/스킨 에디터에서 바로 쓸 수 있도록 서버 호스팅 이미지 URL 반환
   if (!uploadUrl || uploadUrl.includes("/api/v2/admin/products/")) {
     return `${publicBaseUrl}/uploads/${encodeURIComponent(filename)}`;
   }
@@ -203,4 +202,99 @@ app.get("/auth/callback", async (req, res) => {
     });
 
     const tokenData = await tokenRes.json().catch(() => ({}));
-    if
+    if (!tokenRes.ok || !tokenData.access_token) {
+      return res
+        .status(502)
+        .send(`<pre>토큰 발급 실패 (${tokenRes.status}):\n${JSON.stringify(tokenData, null, 2)}</pre>`);
+    }
+
+    return res.send(`
+      <h2>카페24 액세스 토큰 발급 완료</h2>
+      <p>아래 <b>access_token</b> 값을 복사해 Railway Variables의 <code>CAFE24_ACCESS_TOKEN</code> 값에 넣고 Add를 누르세요.</p>
+      <textarea rows="4" cols="90" readonly>${tokenData.access_token}</textarea>
+      <pre>${JSON.stringify(tokenData, null, 2)}</pre>
+    `);
+  } catch (err) {
+    return res.status(500).send(`토큰 교환 중 오류: ${err.message}`);
+  }
+});
+
+app.post("/api/account/register-image", runUploadAny, async (req, res) => {
+  const uploadedFile =
+    req.file || (Array.isArray(req.files) && req.files.length > 0 ? req.files[0] : null);
+  if (!uploadedFile) {
+    return res.status(400).json({ ok: false, error: "업로드할 파일이 없습니다." });
+  }
+
+  const mallId = sanitizeSegment(
+    req.headers["x-mall-id"] || req.query?.mall_id || req.body?.mall_id,
+    DEFAULT_MALL_ID
+  );
+  const groupId = sanitizeSegment(
+    req.headers["x-group-id"] || req.query?.group_id || req.body?.group_id,
+    "dbj_banner_01"
+  );
+
+  try {
+    const accountUrl = await uploadFileToCafe24Account(
+      mallId,
+      uploadedFile.path,
+      uploadedFile.filename,
+      groupId
+    );
+    if (!accountUrl) {
+      return res.status(400).json({
+        ok: false,
+        error: "Cafe24 계정 토큰 또는 업로드 엔드포인트 설정을 확인해 주세요.",
+      });
+    }
+
+    return res.status(200).json({
+      ok: true,
+      accountUrl,
+      imageUrl: accountUrl,
+      url: accountUrl,
+      fileName: uploadedFile.filename,
+      mall_id: mallId,
+      group_id: groupId,
+    });
+  } catch (err) {
+    return res.status(502).json({
+      ok: false,
+      error: err.message || "계정 이미지 등록 중 오류가 발생했습니다.",
+    });
+  }
+});
+
+app.get("/api/banners", (req, res) => {
+  const mallId = sanitizeSegment(req.query?.mall_id, DEFAULT_MALL_ID);
+  const groupId = sanitizeSegment(req.query?.group_id, "dbj_banner_01");
+  const allData = readAllData();
+  const list = allData?.[mallId]?.[groupId] || [];
+  return res.json({
+    ok: true,
+    mall_id: mallId,
+    group_id: groupId,
+    banners: list,
+  });
+});
+
+app.post("/api/banners", (req, res) => {
+  const mallId = sanitizeSegment(req.headers["x-mall-id"] || req.body?.mall_id, DEFAULT_MALL_ID);
+  const groupId = sanitizeSegment(req.headers["x-group-id"] || req.body?.group_id, "dbj_banner_01");
+  const banners = Array.isArray(req.body?.banners) ? req.body.banners : [];
+  const allData = readAllData();
+  if (!allData[mallId]) allData[mallId] = {};
+  allData[mallId][groupId] = banners;
+  writeAllData(allData);
+  return res.json({
+    ok: true,
+    mall_id: mallId,
+    group_id: groupId,
+    count: banners.length,
+  });
+});
+
+app.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
+});
